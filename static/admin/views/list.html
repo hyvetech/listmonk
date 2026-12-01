@@ -26,6 +26,7 @@
 		</div>
 		{{ if eq $d.Tab "edit" }}
 			{{ template "list-form" dict "Root" . "Submit" "onSubmitUpdate" "CanSave" ($d.CanManageList $d.List.ID) }}
+			{{ if and (not .Fork.Restricted) (gt (len .Fork.Brands) 1) ($d.Can "lists:manage_all") }}{{ template "list-move" dict "Root" . "List" $d.List }}{{ end }}{{/* fork */}}
 		{{ else }}
 			{{ template "list-info" . }}
 		{{ end }}

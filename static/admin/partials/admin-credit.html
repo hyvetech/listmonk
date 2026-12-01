@@ -1,0 +1,9 @@
+{{- /* fork: a small Hyvetech credit (mark and name; "Built by Hyvetech" as
+	its title) in the admin sidebar's footer, beside the page render time (admin only; never on brand pages or
+	e-mails). The mark is inline so it follows the theme (currentColor). */ -}}
+{{ define "admin-credit" -}}
+<a class="sidebar-credit" href="https://www.hyvetech.com" target="_blank" rel="noopener" title="{{ .L.T "fork.builtBy" }}" aria-label="{{ .L.T "fork.builtBy" }}" data-testid="sidebar-credit">
+	<svg viewBox="0 0 54.51 54.23" aria-hidden="true" focusable="false"><polygon points="24.15 13.23 31.81 0 46.81 0 54.51 13.23 46.95 26.32 31.76 26.32 24.15 13.23"/><polygon points="0 27.25 7.66 14.02 22.66 14.02 30.36 27.25 22.8 40.34 7.61 40.34 0 27.25"/><polygon points="24.15 41.14 31.81 27.91 46.81 27.91 54.51 41.14 46.95 54.23 31.76 54.23 24.15 41.14"/></svg>
+	<span>Hyvetech</span>
+</a>
+{{- end }}

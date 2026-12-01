@@ -85,7 +85,9 @@ function component(camp, sel) {
 
     init() {
       // Default the content + archive templates if none are set.
-      const def = this.templatesFor('campaign').find((t) => t.is_default) || this.templatesFor('campaign')[0];
+      // fork: the selected brand's default template first.
+      const def = this.templatesFor('campaign').find((t) => t.id === window._brandTemplateID)
+        || this.templatesFor('campaign').find((t) => t.is_default) || this.templatesFor('campaign')[0];
       if (def) {
         if (!this.form.template_id) {
           this.form.template_id = def.id;

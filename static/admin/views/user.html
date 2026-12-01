@@ -139,6 +139,8 @@
 	{{- end }}
 </section>
 
+{{ if and (not $d.IsNew) (not .Fork.Restricted) }}{{ template "user-brands" dict "Root" . "UserID" $d.User.ID "CanSave" $canSave }}{{ end }}{{/* fork */}}
+
 <script type="module" src="{{ URI "/admin/static/js/views/users.js" }}?v={{ .AssetVersion }}" defer></script>
 
 {{ template "admin-footer" . -}}

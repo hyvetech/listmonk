@@ -1,0 +1,70 @@
+{{ define "admin-rules" -}}
+{{ template "admin-header" . }}
+{{ template "breadcrumbs" dict "Root" . "Current" (.L.T "rules.rules") "Parents" (list (dict "Label" (.L.T "automation.title") "URL" (URI "/admin/automations") "CanLink" true)) }}
+{{- $d := .Data -}}
+{{- $base := URI "/admin/automations/rules" -}}
+{{- $canManage := $d.Can "automations:manage" -}}
+{{- $allBrands := eq .Fork.Brand.ID 0 -}}
+
+<section class="rules" x-data="rulesView">
+	<header class="row page-header">
+		<div class="col-6">
+			<h1 class="page-title">{{ .L.T "rules.rules" }} <span>({{ len $d.Rules }})</span></h1>
+		</div>
+		<div class="col-6 hstack justify-end buttons">
+			{{- if and $canManage (not $allBrands) }}
+				<a href="{{ $base }}/new" class="button" data-variant="primary" data-testid="btn-new-rule">{{ Icon "plus" }} {{ .L.T "globals.buttons.new" }}</a>
+			{{- end }}
+		</div>
+	</header>
+
+	{{- if and $canManage $allBrands }}
+		<div role="alert" class="mb-4" data-testid="rules-all-brands">{{ .L.T "rules.selectBrand" }}</div>
+	{{- end }}
+
+	<div class="card page-content has-table">
+		<div class="table-wrapper">
+			<table>
+				<thead>
+					<tr>
+						<th>{{ .L.T "globals.fields.name" }}</th>
+						{{- if $allBrands }}<th>{{ .L.T "brands.brand" }}</th>{{ end }}
+						<th>{{ .L.T "rules.trigger" }}</th>
+						<th>{{ .L.T "rules.actions" }}</th>
+						<th class="align-right">{{ .L.T "rules.runs" }}</th>
+						<th>{{ .L.T "rules.lastRun" }}</th>
+						<th>{{ .L.T "rules.enabled" }}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{{- range $d.Rules }}
+						<tr data-testid="rule-row" data-id="{{ .ID }}">
+							<td>
+								<a href="{{ $base }}/{{ .ID }}">{{ .Name }}</a>
+								{{- if eq .Origin "link" }} <span class="badge small outline">{{ $.L.T "rules.originLink" }}</span>{{ end }}
+							</td>
+							{{- if $allBrands }}<td>{{ index $d.Brands .BrandID }}</td>{{ end }}
+							<td>{{ .Trigger }}</td>
+							<td>{{ range $i, $a := .Actions }}{{ if $i }}<br />{{ end }}{{ $a }}{{ end }}</td>
+							<td class="align-right">{{ .Runs }}</td>
+							<td>{{ if .LastRun.Valid }}{{ NiceDate .LastRun true }}{{ else }}—{{ end }}</td>
+							<td>
+								{{- if $canManage }}
+									<input type="checkbox" role="switch" {{ if .Enabled }}checked{{ end }}
+										@change="onToggle({{ .ID }}, $event)" aria-label="{{ $.L.T "rules.enabled" }}" data-testid="rule-enabled" />
+								{{- else }}{{ if .Enabled }}{{ $.L.T "rules.enabled" }}{{ else }}{{ $.L.T "rules.disabled" }}{{ end }}{{ end }}
+							</td>
+						</tr>
+					{{- else }}
+						{{ template "empty-state" 7 }}
+					{{- end }}
+				</tbody>
+			</table>
+		</div>
+	</div>
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/rules.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

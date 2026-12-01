@@ -27,6 +27,7 @@
 					</h1>
 				</div>
 			</div>
+			{{- if not $d.IsNew }}{{ template "subscriber-tags" dict "Root" . "SubID" $sub.ID "CanManage" ($d.Can "subscribers:manage") }}{{ end }}{{/* fork */}}
 		</div>
 		<div class="col-6 hstack justify-end buttons">
 			{{- if and (eq $d.Tab "lists") ($d.Can "subscribers:manage") }}
@@ -62,6 +63,7 @@
 		{{ template "bounces-table" dict "Root" . }}
 	{{- else if eq $d.Tab "activity" }}
 		{{ template "subscriber-info" . }}
+		{{- if and ($d.Can "automations:get") (ne .Fork.Brand.ID 0) }}{{ template "subscriber-automations" dict "Root" . "SubID" $sub.ID "CanManage" ($d.Can "automations:manage") }}{{ end }}{{/* fork */}}
 	{{- end }}
 </section>
 

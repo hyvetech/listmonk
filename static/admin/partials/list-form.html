@@ -10,6 +10,8 @@
 				<input name="name" maxlength="200" autofocus required x-model="form.name" />
 			</label>
 
+			{{ template "list-brand-field" dict "Root" $root "IsNew" .IsNew }}{{/* fork */}}
+
 			<div data-field>
 				<label for="list-type">{{ $root.L.T "globals.fields.type" }}</label>
 				<select name="type" id="list-type" aria-describedby="list-type-hint" required x-model="form.type">

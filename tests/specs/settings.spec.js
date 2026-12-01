@@ -24,6 +24,18 @@ async function save(page, status = 200) {
   await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
 }
 
+// fork: a settings change through the API restarts the backend too, but
+// nothing waits for it, so the next UI save could hit the restart. Wait for
+// the restart to begin (or 3s, after which listmonk forces it), then for
+// the health check.
+async function awaitRestart(page) {
+  const up = async () => {
+    try { return (await page.request.get('/api/health', { timeout: 1000 })).ok(); } catch { return false; }
+  };
+  for (let t = 0; t < 3000 && await up(); t += 100) await page.waitForTimeout(100);
+  await expect.poll(up, { timeout: 15000 }).toBe(true);
+}
+
 async function remove(page, item, accept = true) {
   await item.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: accept ? 'Ok' : 'Cancel', exact: true }).click();
@@ -55,6 +67,7 @@ test.describe('Settings', () => {
       data: { ...current, 'app.from_email': maxAddresses },
     });
     expect(res.status()).toBe(200);
+    await awaitRestart(page);
     expect((await settings(page))['app.from_email']).toEqual(maxAddresses);
 
     await page.locator('[name="app.from_email"]').fill(`\n ${first} \n${second}\n${first}\n${templated}\n`);
@@ -75,16 +88,25 @@ test.describe('Settings', () => {
     await expect(options.nth(1)).toHaveAttribute('value', second);
     await expect(options.nth(2)).toHaveAttribute('value', templated);
 
+    // fork: a campaign's From must be one of its brand's addresses, so the
+    // brand gets the second sender; a custom address is refused.
+    const brand = (await (await page.request.get('/api/brands')).json()).data[0];
+    expect((await page.request.put(`/api/brands/${brand.id}`, {
+      data: { ...brand, from_addresses: [...brand.from_addresses, second] },
+    })).ok()).toBeTruthy();
+
     await page.goto('/admin/campaigns/1');
     // Native datalist selections set the input value, just like typing it.
-    for (const address of [second, custom]) {
+    for (const [address, ok] of [[second, true], [custom, false]]) {
       await input.fill(address);
       const response = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/campaigns/1'
         && r.request().method() === 'PUT');
       await page.getByRole('button', { name: 'Save changes', exact: true }).click();
-      expect((await response).ok()).toBeTruthy();
-      await page.reload();
-      await expect(input).toHaveValue(address);
+      expect((await response).ok()).toBe(ok);
+      if (ok) {
+        await page.reload();
+        await expect(input).toHaveValue(address);
+      }
     }
   });
 

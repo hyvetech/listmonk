@@ -26,6 +26,7 @@
 				<ul>
 					{{- if Can $u "subscribers:get" "subscribers:get_all" }}
 					<li><a href="{{ URI "/admin/subscribers" }}" {{ IsNav $p "subscribers.all" }}>{{ .L.T "menu.allSubscribers" }}</a></li>
+					<li><a href="{{ URI "/admin/subscribers/tags" }}" {{ IsNav $p "subscribers.tags" }} data-testid="nav-tags">{{ .L.T "tags.tags" }}</a></li>{{/* fork */}}
 					{{- end }}
 					{{- if Can $u "subscribers:import" }}
 					<li><a href="{{ URI "/admin/subscribers/import" }}" {{ IsNav $p "subscribers.import" }}>{{ .L.T "globals.terms.import" }}</a></li>
@@ -63,6 +64,22 @@
 		</li>
 		{{- end }}
 
+		{{- /* fork: Automations */}}
+		{{- if Can $u "automations:get" }}
+		<li>
+			<details {{ ExpandNav $p "automations" }} name="sidebar-nav">
+				<summary data-testid="nav-automations">{{ Icon "activity" }} {{ .L.T "automation.title" }}</summary>
+				<ul>
+					<li><a href="{{ URI "/admin/automations" }}" {{ IsNav $p "automations.overview" }} data-testid="nav-automations-overview">{{ .L.T "automation.overview" }}</a></li>
+					<li><a href="{{ URI "/admin/automations/sequences" }}" {{ IsNav $p "automations.sequences" }} data-testid="nav-sequences">{{ .L.T "sequences.sequences" }}</a></li>
+					<li><a href="{{ URI "/admin/automations/rules" }}" {{ IsNav $p "automations.rules" }} data-testid="nav-rules">{{ .L.T "rules.rules" }}</a></li>
+					<li><a href="{{ URI "/admin/automations/funnel" }}" {{ IsNav $p "automations.funnel" }} data-testid="nav-funnel">{{ .L.T "funnel.report" }}</a></li>
+					<li><a href="{{ URI "/admin/automations/funnel-map" }}" {{ IsNav $p "automations.map" }} data-testid="nav-funnel-map">{{ .L.T "funnel.map" }}</a></li>
+				</ul>
+			</details>
+		</li>
+		{{- end }}
+
 		{{- if Can $u "users:get" "users:manage" "roles:get" "roles:manage" }}
 		<li>
 			<details {{ ExpandNav $p "users" }} name="sidebar-nav">
@@ -87,6 +104,7 @@
 				<ul>
 					{{- if Can $u "settings:get" }}
 					<li><a href="{{ URI "/admin/settings" }}" {{ IsNav $p "settings.all" }}>{{ .L.T "globals.terms.settings" }}</a></li>
+					{{- if not .Fork.Restricted }}<li><a href="{{ URI "/admin/settings/brands" }}" {{ IsNav $p "settings.brands" }} data-testid="nav-brands">{{ .L.T "brands.title" }}</a></li>{{ end }}{{/* fork */}}
 					<li><a href="{{ URI "/admin/settings/logs" }}" {{ IsNav $p "settings.logs" }}>{{ .L.T "globals.terms.logs" }}</a></li>
 					{{- end }}
 					{{- if Can $u "settings:maintain" }}

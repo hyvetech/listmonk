@@ -7,11 +7,41 @@ import {
   ListTag,
 } from '../main.js';
 import * as u from '../utils.js';
+import { tagLabel } from './tags.js'; // fork
+
+// fork: in "All brands", a delete removes the records from every brand, so
+// the confirmation lists the brands affected.
+async function withBrandWarning(ids, msg) {
+  if (/(?:^|;\s*)lm_brand=[1-9]/.test(document.cookie)) {
+    return msg;
+  }
+  // Delete by query: there are no IDs to look up; warn about all brands.
+  if (!ids) {
+    return `${msg} ${i18n.t('brands.deleteAffectsAll')}`;
+  }
+  const q = new URLSearchParams();
+  ids.forEach((id) => q.append('id', id));
+  let brands;
+  try {
+    brands = await api('subscribers', `/subscribers/brands?${q.toString()}`);
+  } catch {
+    // The warning is advisory; still ask for confirmation.
+    return msg;
+  }
+  if (!brands || !brands.length) {
+    return msg;
+  }
+  return `${msg} ${i18n.ts('brands.deleteAffects', { brands: brands.map((b) => b.name).join(', ') })}`;
+}
 
 function component(sub = null) {
   // The current view's filters are injected by the template.
   const filters = window._filters || {};
   filters.listIDs = (filters.listIDs || []).filter((id) => id !== '').map(Number);
+  // fork: the tag filter (tag_id in the URL).
+  filters.tagIDs = new URLSearchParams(window.location.search).getAll('tag_id').map(Number).filter((n) => n > 0);
+  // fork: the condition filter (cond in the URL, condition JSON).
+  filters.cond = new URLSearchParams(window.location.search).get('cond') || '';
 
   // Init a fresh form payload.
   const makeForm = () => ({
@@ -51,6 +81,11 @@ function component(sub = null) {
     // Bulk manage-lists dialog state.
     bulk: {
       action: 'add', lists: [], preconfirm: false, allSelected: false, selected: [],
+    },
+
+    // fork: bulk manage-tags dialog state.
+    bulkTags: {
+      action: 'add', tagIDs: [], all: [], loaded: false, allSelected: false, selected: [],
     },
 
     // ===============
@@ -107,7 +142,7 @@ function component(sub = null) {
     },
 
     async onDeleteSubscriber(id, email) {
-      if (!(await u.confirm(i18n.ts('subscribers.confirmDelete', { num: 1 })))) {
+      if (!(await u.confirm(await withBrandWarning([id], i18n.ts('subscribers.confirmDelete', { num: 1 }))))) {
         return;
       }
 
@@ -195,6 +230,10 @@ function component(sub = null) {
           q.append('query', this.subscriberFilters.query);
         }
         this.subscriberFilters.listIDs.forEach((id) => q.append('list_id', id));
+        this.subscriberFilters.tagIDs.forEach((id) => q.append('tag_id', id));
+        if (this.subscriberFilters.cond) {
+          q.append('cond', this.subscriberFilters.cond);
+        }
         if (this.subscriberFilters.status) {
           q.append('status', this.subscriberFilters.status);
         }
@@ -211,7 +250,8 @@ function component(sub = null) {
 
     async onDeleteSelected(allSelected, selected, total) {
       const num = allSelected ? total : selected.length;
-      if (!(await u.confirm(i18n.ts('subscribers.confirmDelete', { num })))) {
+      const msg = i18n.ts('subscribers.confirmDelete', { num });
+      if (!(await u.confirm(await withBrandWarning(allSelected ? null : selected, msg)))) {
         return;
       }
 
@@ -275,6 +315,41 @@ function component(sub = null) {
       u.reload({ message: i18n.t('subscribers.listChangeApplied') });
     },
 
+    // fork: add or remove tags on the selected subscribers (or all matching).
+    async onOpenManageTags(allSelected, selected) {
+      this.bulkTags = {
+        action: 'add', tagIDs: [], all: [], loaded: false, allSelected, selected: selected.map(Number),
+      };
+      this.$refs.tagDialog.showModal();
+      this.bulkTags.all = (await api('tags', '/tags')) || [];
+      this.bulkTags.loaded = true;
+    },
+
+    bulkTagLabel(t) {
+      return tagLabel(t, this.bulkTags.all);
+    },
+
+    async onSubmitManageTags() {
+      const data = { action: this.bulkTags.action, target_tag_ids: this.bulkTags.tagIDs };
+      if (data.target_tag_ids.length === 0) {
+        return;
+      }
+
+      let out;
+      if (!this.bulkTags.allSelected) {
+        data.ids = this.bulkTags.selected;
+        out = await api('subscribers', '/subscribers/tags', 'PUT', data);
+      } else {
+        out = await api('subscribers', '/subscribers/query/tags', 'PUT', { ...this._queryBody(), ...data });
+      }
+
+      this.$refs.tagDialog.close();
+      const msg = out && out.skipped
+        ? i18n.ts('tags.bulkDoneSkipped', { num: out.changed, skipped: out.skipped })
+        : i18n.ts('tags.bulkDone', { num: out ? out.changed : 0 });
+      u.reload({ message: msg });
+    },
+
     // ===============
     // Activity tab.
     async onClearActivity(type) {
@@ -307,6 +382,8 @@ function component(sub = null) {
         search,
         query,
         list_ids: this.subscriberFilters.listIDs,
+        tag_ids: this.subscriberFilters.tagIDs, // fork
+        cond: this._condFilter(), // fork
         subscription_status: this.subscriberFilters.subStatus || null,
         subscriber_status: this.subscriberFilters.status || '',
       };
@@ -326,6 +403,16 @@ function component(sub = null) {
         preconfirm_subscriptions: this.form.preconfirm,
         lists: this.form.lists.map((l) => l.id),
       };
+    },
+
+    // fork: the condition filter as JSON (null if none or unreadable; the
+    // server refuses an unreadable one on the page itself).
+    _condFilter() {
+      try {
+        return this.subscriberFilters.cond ? JSON.parse(this.subscriberFilters.cond) : null;
+      } catch {
+        return null;
+      }
     },
 
     _validateAttribs(str) {

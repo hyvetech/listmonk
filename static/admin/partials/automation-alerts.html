@@ -1,0 +1,25 @@
+{{- /* fork: open automation alerts (internal/automation/alerts.go), on
+	every admin page for users who see them, until dismissed. */ -}}
+{{ define "fork-automation-alerts" }}
+{{- with .Fork.Alerts }}
+<div class="global-notices vstack gap-4 mb-8" x-data="automationAlerts" data-testid="automation-alerts">
+	{{- range . }}
+		<div role="alert" data-variant="danger" class="hstack justify-between" data-testid="automation-alert">
+			<span>
+				{{ Icon "alert-triangle" }}
+				<strong>{{ $.L.T (printf "automation.alert.%s" (AlertKind .Kind)) }}</strong>
+				{{ .Message }}
+				{{- if gt .Count 1 }} <small>({{ $.L.Ts "automation.alertCount" "num" (printf "%d" .Count) }})</small>{{ end }}
+			</span>
+			<span class="hstack gap-2">
+				<a href="{{ URI "/admin/automations" }}" class="button small" data-variant="secondary">{{ $.L.T "automation.title" }}</a>
+				{{- if $.Fork.CanDismissAlerts }}
+					<button type="button" class="small outline" @click="dismiss({{ .ID }}, $el)" data-testid="btn-dismiss-alert">{{ $.L.T "automation.dismiss" }}</button>
+				{{- end }}
+			</span>
+		</div>
+	{{- end }}
+</div>
+<script type="module" src="{{ URI "/admin/static/js/views/automation-alerts.js" }}?v={{ $.AssetVersion }}" defer></script>
+{{- end }}
+{{ end }}

@@ -39,7 +39,7 @@ func (a *App) ViewBounces(c *echo.Context) error {
 
 	// Query and fetch bounces from the DB.
 	pg := a.pg.NewFromURL(q)
-	res, total, err := a.core.QueryBounces(campID, 0, q.Get("source"), q.Get("type"), q.Get("order_by"), q.Get("order"), pg.Offset, pg.Limit)
+	res, total, err := a.queryBounces(c, campID, 0, q.Get("source"), q.Get("type"), q.Get("order_by"), q.Get("order"), pg.Offset, pg.Limit) // fork: brand scope
 	if err != nil {
 		return err
 	}
@@ -78,7 +78,7 @@ func (a *App) GetBounces(c *echo.Context) error {
 	)
 
 	// Query and fetch bounces from the DB.
-	res, total, err := a.core.QueryBounces(campID, 0, source, typ, orderBy, order, pg.Offset, pg.Limit)
+	res, total, err := a.queryBounces(c, campID, 0, source, typ, orderBy, order, pg.Offset, pg.Limit) // fork: brand scope
 	if err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func (a *App) GetSubscriberBounces(c *echo.Context) error {
 	}
 
 	// Query and fetch bounces from the DB.
-	out, _, err := a.core.QueryBounces(0, subID, "", "", "", "", 0, 1000)
+	out, _, err := a.queryBounces(c, 0, subID, "", "", "", "", 0, 1000) // fork: brand scope
 	if err != nil {
 		return err
 	}

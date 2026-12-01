@@ -53,6 +53,7 @@ type App struct {
 	events     *events.Events
 	log        *log.Logger
 	bufLog     *buflog.BufLog
+	fork       *forkApp // fork
 
 	about         about
 	fnOptinNotify func(models.Subscriber, []int) (int, error)
@@ -187,6 +188,15 @@ func init() {
 		checkUpgrade(db)
 	}
 
+	if id := ko.Int("move-list"); id > 0 { // fork
+		runMoveList(db, id, ko.Int("to-brand"), ko.Bool("with-history"), ko.Bool("yes"))
+		os.Exit(0)
+	}
+	if dsn := ko.String("merge-instance"); dsn != "" { // fork
+		runMergeInstance(db, dsn, ko.Int("to-brand"), ko.Bool("yes"))
+		os.Exit(0)
+	}
+
 	// Read the SQL queries from the queries file.
 	qMap := readQueries(queryFilePath, fs)
 
@@ -213,7 +223,10 @@ func main() {
 		// Initialize the media store.
 		media = initMediaStore(ko)
 
-		fbOptinNotify = makeOptinNotifyHook(ko.Bool("privacy.unsubscribe_header"), urlCfg, queries, i18n)
+		// Fork components (brands, per-brand URLs and hosts).
+		fork = initFork(db, urlCfg, ko)
+
+		fbOptinNotify = fork.makeOptinNotifyHook(ko.Bool("privacy.unsubscribe_header"), urlCfg, queries, i18n) // fork
 
 		// Crud core.
 		core = initCore(fbOptinNotify, queries, db, i18n, ko)
@@ -268,7 +281,9 @@ func main() {
 
 	// Start the campaign manager workers. The campaign batches (fetch from DB, push out
 	// messages) get processed at the specified interval.
+	mgr.SetResolver(fork.resolver) // fork
 	go mgr.Run()
+	fork.startAutomation(db, ko, core, mgr, i18n) // fork
 
 	// =========================================================================
 	// Initialize the App{} with all the global shared components, controllers and fields.
@@ -291,6 +306,7 @@ func main() {
 		log:        lo,
 		events:     evStream,
 		bufLog:     bufLog,
+		fork:       fork, // fork
 
 		pg: paginator.New(paginator.Opt{
 			DefaultPerPage: 20,
@@ -333,8 +349,12 @@ func main() {
 		defer cancel()
 		srv.Shutdown(ctx)
 
+		fork.stopWorker() // fork: no new sequence sends while the manager closes
+
 		// Close the campaign manager.
 		mgr.Close()
+
+		fork.close() // fork
 
 		// Close the DB pool.
 		db.Close()

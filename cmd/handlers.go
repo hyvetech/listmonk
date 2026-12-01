@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/knadh/listmonk/internal/auth"
+	"github.com/knadh/listmonk/internal/brands"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
 )
@@ -32,6 +33,7 @@ var (
 // registerHandlers registers HTTP handlers.
 func initHTTPHandlers(e *echo.Echo, a *App) {
 	e.HTTPErrorHandler = a.handleHTTPErr
+	e.Pre(brands.Middleware(a.fork.cache, a.fork.hosts, path.Join(a.urlCfg.RootPath, uriAdmin))) // fork: brand and admin hosts
 	e.Pre(middleware.RemoveTrailingSlashWithConfig(middleware.RemoveTrailingSlashConfig{
 		RedirectCode: http.StatusPermanentRedirect,
 		Skipper:      skipAdminTrailingSlash,
@@ -66,7 +68,7 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 
 				return next(c)
 			}
-		})
+		}, a.brandScope) // fork: brand scope
 
 		// Authenticated endpoints. As views are ported to the SSR admin, register
 		// their routes here. Unported /admin/* paths fall through to the 404 handler.
@@ -88,7 +90,7 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.GET(path.Join(uriAdmin, "/campaigns/:id/:tab"), a.adminPage(pm(hasID(a.ViewCampaign), auth.PermCampaignsGetAll, auth.PermCampaignsGet)))
 		g.GET(path.Join(uriAdmin, "/templates"), a.adminPage(pm(a.ViewTemplates, auth.PermTemplatesGet)))
 		g.GET(path.Join(uriAdmin, "/templates/new"), a.adminPage(pm(a.ViewNewTemplate, auth.PermTemplatesManage)))
-		g.GET(path.Join(uriAdmin, "/templates/:id"), a.adminPage(pm(hasID(a.ViewTemplate), auth.PermTemplatesGet)))
+		g.GET(path.Join(uriAdmin, "/templates/:id"), a.adminPage(pm(hasID(a.templateInScope(a.ViewTemplate)), auth.PermTemplatesGet))) // fork
 		g.GET(path.Join(uriAdmin, "/subscribers/import"), a.adminPage(pm(a.ViewImport, auth.PermSubscribersImport)))
 		g.GET(path.Join(uriAdmin, "/subscribers/bounces"), a.adminPage(pm(a.ViewBounces, auth.PermBouncesGet)))
 		g.GET(path.Join(uriAdmin, "/subscribers"), a.adminPage(pm(a.ViewSubscribers, auth.PermSubscribersGetAll, auth.PermSubscribersGet)))
@@ -117,6 +119,8 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.GET(path.Join(uriAdmin, "/settings"), a.adminPage(pm(a.ViewSettings, auth.PermSettingsGet)))
 		g.GET(path.Join(uriAdmin, "/settings/logs"), a.adminPage(pm(a.ViewLogs, auth.PermSettingsGet)))
 		g.GET(path.Join(uriAdmin, "/settings/maintenance"), a.adminPage(pm(a.ViewMaintenance, auth.PermSettingsMaintain)))
+
+		a.registerForkAdminRoutes(g) // fork
 	}
 
 	// =================================================================
@@ -138,7 +142,7 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 
 					return next(c)
 				}
-			})
+			}, a.brandScope) // fork: brand scope
 		)
 
 		// API endpoints.
@@ -161,31 +165,31 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.GET("/api/subscribers", pm(a.QuerySubscribers, auth.PermSubscribersGetAll, auth.PermSubscribersGet))
 		g.GET("/api/subscribers/:id", pm(hasID(a.GetSubscriber), auth.PermSubscribersGetAll, auth.PermSubscribersGet))
 		g.GET("/api/subscribers/:id/activity", pm(hasID(a.GetSubscriberActivity), auth.PermSubscribersGetAll, auth.PermSubscribersGet))
-		g.DELETE("/api/subscribers/:id/activity/:type", pm(hasID(a.DeleteSubscriberActivity), auth.PermSubscribersManage))
+		g.DELETE("/api/subscribers/:id/activity/:type", pm(hasID(brandDispatch(a.DeleteSubscriberActivity, a.BrandDeleteSubscriberActivity)), auth.PermSubscribersManage)) // fork
 		g.GET("/api/subscribers/:id/export", pm(hasID(a.ExportSubscriberData), auth.PermSubscribersGetAll, auth.PermSubscribersGet))
 		g.GET("/api/subscribers/:id/bounces", pm(hasID(a.GetSubscriberBounces), auth.PermBouncesGet))
 		g.DELETE("/api/subscribers/:id/bounces", pm(hasID(a.DeleteSubscriberBounces), auth.PermBouncesManage))
-		g.POST("/api/subscribers", pm(a.CreateSubscriber, auth.PermSubscribersManage))
-		g.PUT("/api/subscribers/:id", pm(hasID(a.UpdateSubscriber), auth.PermSubscribersManage))
-		g.PATCH("/api/subscribers/:id", pm(hasID(a.PatchSubscriber), auth.PermSubscribersManage))
-		g.POST("/api/subscribers/:id/optin", pm(hasID(a.SubscriberSendOptin), auth.PermSubscribersManage))
-		g.PUT("/api/subscribers/blocklist", pm(a.BlocklistSubscribers, auth.PermSubscribersManage))
-		g.PUT("/api/subscribers/:id/blocklist", pm(hasID(a.BlocklistSubscriber), auth.PermSubscribersManage))
+		g.POST("/api/subscribers", pm(a.withSubscriberTags(brandDispatch(a.CreateSubscriber, a.BrandCreateSubscriber)), auth.PermSubscribersManage))     // fork
+		g.PUT("/api/subscribers/:id", pm(hasID(a.withSubscriberTags(a.guardSharedSubscriberEdit(a.UpdateSubscriber))), auth.PermSubscribersManage))      // fork
+		g.PATCH("/api/subscribers/:id", pm(hasID(a.withSubscriberTags(a.guardSharedSubscriberEdit(a.PatchSubscriber))), auth.PermSubscribersManage))     // fork
+		g.POST("/api/subscribers/:id/optin", pm(hasID(brandDispatch(a.SubscriberSendOptin, a.BrandSubscriberSendOptin)), auth.PermSubscribersManage))    // fork
+		g.PUT("/api/subscribers/blocklist", pm(brandDispatch(a.BlocklistSubscribers, a.BrandBlocklistSubscribers), auth.PermSubscribersManage))          // fork
+		g.PUT("/api/subscribers/:id/blocklist", pm(hasID(brandDispatch(a.BlocklistSubscriber, a.BrandBlocklistSubscriber)), auth.PermSubscribersManage)) // fork
 		g.PUT("/api/subscribers/lists/:id", pm(a.ManageSubscriberLists, auth.PermSubscribersManage))
 		g.PUT("/api/subscribers/lists", pm(a.ManageSubscriberLists, auth.PermSubscribersManage))
-		g.DELETE("/api/subscribers/:id", pm(hasID(a.DeleteSubscriber), auth.PermSubscribersManage))
-		g.DELETE("/api/subscribers", pm(a.DeleteSubscribers, auth.PermSubscribersManage))
+		g.DELETE("/api/subscribers/:id", pm(hasID(brandDispatch(a.DeleteSubscriber, a.BrandDeleteSubscriber)), auth.PermSubscribersManage)) // fork
+		g.DELETE("/api/subscribers", pm(brandDispatch(a.DeleteSubscribers, a.BrandDeleteSubscribers), auth.PermSubscribersManage))          // fork
 
 		g.GET("/api/bounces", pm(a.GetBounces, auth.PermBouncesGet))
 		g.PUT("/api/bounces/blocklist", pm(a.BlocklistBouncedSubscribers, auth.PermBouncesManage))
-		g.GET("/api/bounces/:id", pm(hasID(a.GetBounce), auth.PermBouncesGet))
+		g.GET("/api/bounces/:id", pm(hasID(a.bounceInScope(a.GetBounce)), auth.PermBouncesGet)) // fork
 		g.DELETE("/api/bounces", pm(a.DeleteBounces, auth.PermBouncesManage))
 		g.DELETE("/api/bounces/:id", pm(hasID(a.DeleteBounce), auth.PermBouncesManage))
 
 		// Subscriber operations based on arbitrary SQL queries.
 		// These aren't very REST-like.
-		g.POST("/api/subscribers/query/delete", pm(a.DeleteSubscribersByQuery, auth.PermSubscribersManage))
-		g.PUT("/api/subscribers/query/blocklist", pm(a.BlocklistSubscribersByQuery, auth.PermSubscribersManage))
+		g.POST("/api/subscribers/query/delete", pm(brandDispatch(a.DeleteSubscribersByQuery, a.BrandDeleteSubscribersByQuery), auth.PermSubscribersManage))         // fork
+		g.PUT("/api/subscribers/query/blocklist", pm(brandDispatch(a.BlocklistSubscribersByQuery, a.BrandBlocklistSubscribersByQuery), auth.PermSubscribersManage)) // fork
 		g.PUT("/api/subscribers/query/lists", pm(a.ManageSubscriberListsByQuery, auth.PermSubscribersManage))
 		g.GET("/api/subscribers/export",
 			pm(middleware.GzipWithConfig(middleware.GzipConfig{Level: 9})(a.ExportSubscribers), auth.PermSubscribersGetAll, auth.PermSubscribersGet))
@@ -193,7 +197,7 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.GET("/api/import/subscribers", pm(a.GetImportSubscribers, auth.PermSubscribersImport))
 		g.GET("/api/import/subscribers/logs", pm(a.GetImportSubscriberStats, auth.PermSubscribersImport))
 		g.POST("/api/import/subscribers", pm(a.ImportSubscribers, auth.PermSubscribersImport))
-		g.DELETE("/api/import/subscribers", pm(a.StopImportSubscribers, auth.PermSubscribersImport))
+		g.DELETE("/api/import/subscribers", pm(a.importInScope(a.StopImportSubscribers), auth.PermSubscribersImport)) // fork
 
 		// Individual list permissions are applied directly within handleGetLists.
 		g.GET("/api/lists", a.GetLists)
@@ -201,8 +205,8 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.GET("/api/lists/:id", hasID(a.GetList))
 		g.POST("/api/lists", pm(a.CreateList, auth.PermListManageAll))
 		g.PUT("/api/lists/:id", hasID(a.UpdateList))
-		g.DELETE("/api/lists", a.DeleteLists)
-		g.DELETE("/api/lists/:id", hasID(a.DeleteList))
+		g.DELETE("/api/lists", a.listsWithoutSequences(a.DeleteLists))           // fork: sequences' lists
+		g.DELETE("/api/lists/:id", hasID(a.listsWithoutSequences(a.DeleteList))) // fork: sequences' lists
 
 		g.GET("/api/campaigns", pm(a.GetCampaigns, auth.PermCampaignsGetAll, auth.PermCampaignsGet))
 		g.GET("/api/campaigns/running/stats", pm(a.GetRunningCampaignStats, auth.PermCampaignsGetAll, auth.PermCampaignsGet))
@@ -216,10 +220,10 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.POST("/api/campaigns/:id/test", pm(hasID(a.TestCampaign), auth.PermCampaignsManageAll, auth.PermCampaignsManage))
 		g.POST("/api/campaigns", pm(a.CreateCampaign, auth.PermCampaignsManageAll, auth.PermCampaignsManage))
 		g.PUT("/api/campaigns/:id", pm(hasID(a.UpdateCampaign), auth.PermCampaignsManageAll, auth.PermCampaignsManage))
-		g.PUT("/api/campaigns/:id/status", pm(hasID(a.UpdateCampaignStatus), auth.PermCampaignsSend))
-		g.PUT("/api/campaigns/:id/archive", pm(hasID(a.UpdateCampaignArchive), auth.PermCampaignsManageAll, auth.PermCampaignsManage))
+		g.PUT("/api/campaigns/:id/status", pm(hasID(a.notForSteps(a.UpdateCampaignStatus)), auth.PermCampaignsSend))                                  // fork: sequence steps
+		g.PUT("/api/campaigns/:id/archive", pm(hasID(a.notForSteps(a.UpdateCampaignArchive)), auth.PermCampaignsManageAll, auth.PermCampaignsManage)) // fork: sequence steps
 		g.DELETE("/api/campaigns", pm(a.DeleteCampaigns, auth.PermCampaignsManage, auth.PermCampaignsManageAll))
-		g.DELETE("/api/campaigns/:id", pm(hasID(a.DeleteCampaign), auth.PermCampaignsManageAll, auth.PermCampaignsManage))
+		g.DELETE("/api/campaigns/:id", pm(hasID(a.notForSteps(a.DeleteCampaign)), auth.PermCampaignsManageAll, auth.PermCampaignsManage)) // fork: sequence steps
 
 		g.GET("/api/media", pm(a.GetAllMedia, auth.PermMediaGet))
 		g.GET("/api/media/:id", pm(hasID(a.GetMedia), auth.PermMediaGet))
@@ -227,13 +231,13 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.DELETE("/api/media/:id", pm(hasID(a.DeleteMedia), auth.PermMediaManage))
 
 		g.GET("/api/templates", pm(a.GetTemplates, auth.PermTemplatesGet))
-		g.GET("/api/templates/:id", pm(hasID(a.GetTemplate), auth.PermTemplatesGet))
-		g.GET("/api/templates/:id/preview", pm(hasID(a.PreviewTemplate), auth.PermTemplatesGet))
+		g.GET("/api/templates/:id", pm(hasID(a.templateInScope(a.GetTemplate)), auth.PermTemplatesGet))             // fork
+		g.GET("/api/templates/:id/preview", pm(hasID(a.templateInScope(a.PreviewTemplate)), auth.PermTemplatesGet)) // fork
 		g.POST("/api/templates/preview", pm(a.PreviewTemplateBody, auth.PermTemplatesGet))
 		g.POST("/api/templates", pm(a.CreateTemplate, auth.PermTemplatesManage))
-		g.PUT("/api/templates/:id", pm(hasID(a.UpdateTemplate), auth.PermTemplatesManage))
-		g.PUT("/api/templates/:id/default", pm(hasID(a.TemplateSetDefault), auth.PermTemplatesManage))
-		g.DELETE("/api/templates/:id", pm(hasID(a.DeleteTemplate), auth.PermTemplatesManage))
+		g.PUT("/api/templates/:id", pm(hasID(a.templateInScope(a.UpdateTemplate)), auth.PermTemplatesManage))             // fork
+		g.PUT("/api/templates/:id/default", pm(hasID(a.templateInScope(a.TemplateSetDefault)), auth.PermTemplatesManage)) // fork
+		g.DELETE("/api/templates/:id", pm(hasID(a.templateInScope(a.DeleteTemplate)), auth.PermTemplatesManage))          // fork
 
 		g.DELETE("/api/maintenance/subscribers/:type", pm(a.GCSubscribers, auth.PermSettingsMaintain))
 		g.DELETE("/api/maintenance/analytics/:type", pm(a.GCCampaignAnalytics, auth.PermSettingsMaintain))
@@ -265,6 +269,8 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.PUT("/api/roles/lists/:id", pm(hasID(a.UpdateListRole), auth.PermRolesManage))
 		g.DELETE("/api/roles/:id", pm(hasID(a.DeleteRole), auth.PermRolesManage))
 
+		a.registerForkAPIRoutes(g) // fork
+
 		if a.cfg.BounceWebhooksEnabled {
 			// Private authenticated bounce endpoint.
 			g.POST("/webhooks/bounce", pm(a.BounceWebhook, auth.PermWebhooksPostBounce))
@@ -283,9 +289,7 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		}
 
 		// Landing page.
-		g.GET("/", func(c *echo.Context) error {
-			return c.Render(http.StatusOK, "home", publicTpl{Title: "listmonk"})
-		})
+		g.GET("/", a.BrandHome) // fork: brand website redirect
 
 		// Public admin endpoints (login page, OIDC endpoints, password reset).
 		g.GET(path.Join(uriAdmin, "/login"), a.adminPage(a.LoginPage))
@@ -307,28 +311,29 @@ func initHTTPHandlers(e *echo.Echo, a *App) {
 		g.POST("/api/public/subscription", a.PublicSubscription)
 		g.GET("/api/public/captcha/altcha", a.AltchaChallenge)
 		if a.cfg.EnablePublicArchive {
-			g.GET("/api/public/archive", a.GetCampaignArchives)
+			g.GET("/api/public/archive", a.BrandGetCampaignArchives) // fork
 		}
 
 		// /public/static/* file server is registered in initHTTPServer().
 		// Public subscriber facing views.
 		g.GET("/subscription/form", a.SubscriptionFormPage)
 		g.POST("/subscription/form", a.SubscriptionForm)
-		g.GET("/subscription/:campUUID/:subUUID", noIndex(a.hasUUID(a.hasSub(a.SubscriptionPage), "campUUID", "subUUID")))
-		g.POST("/subscription/:campUUID/:subUUID", a.hasUUID(a.hasSub(a.SubscriptionPrefs), "campUUID", "subUUID"))
-		g.GET("/subscription/optin/:subUUID", noIndex(a.hasUUID(a.hasSub(a.OptinPage), "subUUID")))
-		g.POST("/subscription/optin/:subUUID", a.hasUUID(a.hasSub(a.OptinPage), "subUUID"))
-		g.POST("/subscription/export/:subUUID", a.hasUUID(a.hasSub(a.SelfExportSubscriberData), "subUUID"))
-		g.POST("/subscription/wipe/:subUUID", a.hasUUID(a.hasSub(a.WipeSubscriberData), "subUUID"))
-		g.GET("/link/:linkUUID/:campUUID/:subUUID", noIndex(a.hasUUID(a.LinkRedirect, "linkUUID", "campUUID", "subUUID")))
-		g.GET("/campaign/:campUUID/:subUUID", noIndex(a.hasUUID(a.ViewCampaignMessage, "campUUID", "subUUID")))
-		g.GET("/campaign/:campUUID/:subUUID/px.png", noIndex(a.hasUUID(a.RegisterCampaignView, "campUUID", "subUUID")))
+		// fork: brand guards (campaignInBrand, dummyCampaignOrInBrand, subInBrand) and brand handlers.
+		g.GET("/subscription/:campUUID/:subUUID", noIndex(a.hasUUID(a.hasSub(a.dummyCampaignOrInBrand("campUUID", a.subInBrand(a.SubscriptionPage))), "campUUID", "subUUID")))
+		g.POST("/subscription/:campUUID/:subUUID", a.hasUUID(a.hasSub(a.dummyCampaignOrInBrand("campUUID", a.subInBrand(a.BrandSubscriptionPrefs))), "campUUID", "subUUID"))
+		g.GET("/subscription/optin/:subUUID", noIndex(a.hasUUID(a.hasSub(a.subInBrand(a.applyFormTags(a.OptinPage))), "subUUID")))
+		g.POST("/subscription/optin/:subUUID", a.hasUUID(a.hasSub(a.subInBrand(a.applyFormTags(a.OptinPage))), "subUUID"))
+		g.POST("/subscription/export/:subUUID", a.hasUUID(a.hasSub(a.subInBrand(a.BrandSelfExport)), "subUUID"))
+		g.POST("/subscription/wipe/:subUUID", a.hasUUID(a.hasSub(a.subInBrand(a.BrandWipe)), "subUUID"))
+		g.GET("/link/:linkUUID/:campUUID/:subUUID", noIndex(a.hasUUID(a.linkAlias(a.campaignInBrand("campUUID", a.subInBrand(a.LinkRedirect))), "linkUUID", "campUUID", "subUUID")))
+		g.GET("/campaign/:campUUID/:subUUID", noIndex(a.hasUUID(a.campaignInBrand("campUUID", a.subInBrand(a.ViewCampaignMessage)), "campUUID", "subUUID")))
+		g.GET("/campaign/:campUUID/:subUUID/px.png", noIndex(a.hasUUID(a.dummyCampaignOrInBrand("campUUID", a.subInBrand(a.RegisterCampaignView)), "campUUID", "subUUID")))
 
 		if a.cfg.EnablePublicArchive {
-			g.GET("/archive", a.CampaignArchivesPage)
-			g.GET("/archive.xml", a.GetCampaignArchivesFeed)
-			g.GET("/archive/:id", a.CampaignArchivePage)
-			g.GET("/archive/latest", a.CampaignArchivePageLatest)
+			g.GET("/archive", a.BrandCampaignArchivesPage)                 // fork
+			g.GET("/archive.xml", a.BrandCampaignArchivesFeed)             // fork
+			g.GET("/archive/:id", a.archiveInBrand(a.CampaignArchivePage)) // fork
+			g.GET("/archive/latest", a.BrandCampaignArchivePageLatest)     // fork
 		}
 
 		g.GET("/public/custom.css", serveCustomAppearance("public.custom_css"))

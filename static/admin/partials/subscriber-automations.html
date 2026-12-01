@@ -1,0 +1,125 @@
+{{- /* fork: a subscriber's automations in the selected brand (subscriber
+	view): their sequences with each step sent (opened, clicked), rule runs
+	and event history. Actions: stop, restart, move to a step, enroll in a
+	sequence. */ -}}
+{{ define "subscriber-automations" }}
+{{- $root := .Root -}}
+{{- $L := $root.L -}}
+<section class="card vstack gap-4 mt-4" x-data="subscriberAutomations({ subID: {{ .SubID }}, canManage: {{ .CanManage }} })" data-testid="subscriber-automations">
+	<h4 class="title">{{ Icon "activity" }} {{ $L.T "automation.title" }}</h4>
+
+	<div class="vstack gap-3" data-testid="sub-sequences">
+		<strong>{{ $L.T "sequences.sequences" }}</strong>
+		<template x-if="loaded && !data.enrollments.length">
+			<p class="text-muted">{{ $L.T "sequences.subNone" }}</p>
+		</template>
+		<template x-for="e in data.enrollments" :key="e.id">
+			<article class="card float vstack gap-2" data-testid="sub-enrollment">
+				<header class="hstack gap-2 justify-between">
+					<div class="hstack gap-2">
+						<a :href="`/admin/automations/sequences/${e.sequence_id}`" x-text="e.sequence_name"></a>
+						<span class="badge small" data-testid="sub-enrollment-status" x-text="statusText(e)"></span>
+					</div>
+					<template x-if="canManage">
+						<div class="hstack gap-2">
+							<template x-if="e.status === 'active' || e.status === 'paused'">
+								<button type="button" class="small outline" @click="onAction(e, 'stop')" data-testid="btn-sub-stop">{{ $L.T "sequences.stop" }}</button>
+							</template>
+							<button type="button" class="small outline" @click="onAction(e, 'restart')" data-testid="btn-sub-restart">{{ $L.T "sequences.restart" }}</button>
+							<template x-if="e.status === 'active' || e.status === 'paused'">
+								<button type="button" class="small outline" @click="onMoveOpen(e)" data-testid="btn-sub-move">{{ $L.T "sequences.moveToStep" }}</button>
+							</template>
+						</div>
+					</template>
+				</header>
+				<small class="text-muted" x-text="datesText(e)"></small>
+				<template x-if="moving === e.id">
+					<form class="hstack gap-2" @submit.prevent="onMove(e)">
+						<select x-model.number="moveStep" required aria-label="{{ $L.T "sequences.step" }}" data-testid="sub-move-step">
+							<option value="0" disabled>{{ $L.T "sequences.step" }}…</option>
+							<template x-for="st in moveSteps" :key="st.id"><option :value="st.id" x-text="`${st.position}. ${st.subject}`"></option></template>
+						</select>
+						<button type="submit" class="small" :disabled="!moveStep" data-testid="btn-sub-move-confirm">{{ $L.T "globals.buttons.save" }}</button>
+						<button type="button" class="small ghost" @click="moving = 0">{{ $L.T "globals.buttons.cancel" }}</button>
+					</form>
+				</template>
+				<ul class="vstack gap-1">
+					<template x-for="s in e.sends" :key="s.step_id">
+						<li class="hstack gap-2" data-testid="sub-send">
+							<span x-text="`${s.position}. ${s.subject}`"></span>
+							<span class="text-muted text-7" x-text="sendText(s)"></span>
+							<template x-if="s.opened"><span class="badge small outline">{{ $L.T "sequences.opened" }}</span></template>
+							<template x-if="s.clicked"><span class="badge small outline" data-testid="sub-send-clicked">{{ $L.T "sequences.clicked" }}</span></template>
+						</li>
+					</template>
+				</ul>
+			</article>
+		</template>
+		<template x-if="canManage">
+			<form class="hstack gap-2" @submit.prevent="onEnroll">
+				<select x-model.number="enrollSeq" required aria-label="{{ $L.T "sequences.sequence" }}" data-testid="sub-enroll-sequence">
+					<option value="0" disabled>{{ $L.T "sequences.enrollIn" }}…</option>
+					<template x-for="q in sequences" :key="q.id"><option :value="q.id" x-text="q.name"></option></template>
+				</select>
+				<button type="submit" class="small outline" :disabled="!enrollSeq" data-testid="btn-sub-enroll">{{ Icon "plus" }} {{ $L.T "sequences.enroll" }}</button>
+			</form>
+		</template>
+	</div>
+
+	<div class="vstack gap-2" data-testid="sub-rule-runs">
+		<strong>{{ $L.T "rules.recentRuns" }}</strong>
+		<template x-if="loaded && !data.rule_runs.length">
+			<p class="text-muted">{{ $L.T "rules.noRuns" }}</p>
+		</template>
+		<ul class="vstack gap-1">
+			<template x-for="(r, i) in data.rule_runs" :key="i">
+				<li class="hstack gap-2" data-testid="sub-rule-run">
+					<a :href="`/admin/automations/rules/${r.rule_id}`" x-text="r.rule_name"></a>
+					<span class="badge small" x-text="t(`rules.runStatus.${r.status}`)"></span>
+					<span class="text-muted text-7" x-text="niceDate(r.created_at)"></span>
+					<template x-if="r.error"><small class="text-muted" x-text="r.error"></small></template>
+				</li>
+			</template>
+		</ul>
+	</div>
+
+	<div class="vstack gap-2 sub-events" data-testid="sub-events">
+		<strong>{{ $L.T "events.history" }}</strong>
+		<template x-if="eventsLoaded && !events.length">
+			<p class="text-muted">{{ $L.T "events.none" }}</p>
+		</template>
+		<template x-if="events.length">
+			<div class="table-wrapper">
+				<table class="small">
+					<thead>
+						<tr>
+							<th>{{ $L.T "events.event" }}</th>
+							<th>{{ $L.T "events.detail" }}</th>
+							<th>{{ $L.T "globals.fields.createdAt" }}</th>
+						</tr>
+					</thead>
+					<tbody>
+						<template x-for="ev in events" :key="ev.id">
+							<tr data-testid="sub-event" :data-type="ev.type">
+								<td>
+									<span x-text="eventLabel(ev)"></span>
+									<template x-if="ev.type === 'email_opened'"><span class="text-muted" title="{{ $L.T "conditions.opensUnreliable" }}">{{ Icon "info" }}</span></template>
+								</td>
+								<td class="event-detail">
+									<span x-text="eventDetail(ev)"></span>
+									<template x-if="eventSource(ev)"><small class="text-muted" x-text="eventSource(ev)"></small></template>
+								</td>
+								<td class="text-muted event-when" x-text="niceDate(ev.created_at)"></td>
+							</tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</template>
+		<template x-if="moreEvents">
+			<div><button type="button" class="small outline" @click="loadEvents" :disabled="isLoading('subEvents')" data-testid="btn-more-events">{{ $L.T "events.loadMore" }}</button></div>
+		</template>
+	</div>
+</section>
+<script type="module" src="{{ URI "/admin/static/js/views/subscriber-automations.js" }}?v={{ $root.AssetVersion }}" defer></script>
+{{ end }}

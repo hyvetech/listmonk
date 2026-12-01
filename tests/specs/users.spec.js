@@ -112,8 +112,11 @@ test.describe('Users, roles & login', () => {
     await row.getByTestId('btn-edit').click();
 
     await page.locator('input[value="users:get"]').check();
+    // fork: the form reloads after saving; wait for it, or the next goto
+    // races the reload and is aborted.
     await Promise.all([
       page.waitForResponse((r) => /\/api\/roles\/users\/\d+/.test(r.url()) && r.request().method() === 'PUT'),
+      page.waitForEvent('load'),
       page.getByTestId('btn-save').click(),
     ]);
 
@@ -178,8 +181,11 @@ test.describe('Users, roles & login', () => {
 
     // Drop the "manage" permission on the second list.
     await page.locator('tbody tr').nth(1).locator('input[value="list:manage"]').uncheck();
+    // fork: the form reloads after saving; wait for it, or the next goto
+    // races the reload and is aborted.
     await Promise.all([
       page.waitForResponse((r) => /\/api\/roles\/lists\/\d+/.test(r.url()) && r.request().method() === 'PUT'),
+      page.waitForEvent('load'),
       page.getByTestId('btn-save').click(),
     ]);
 
@@ -253,8 +259,11 @@ test.describe('Users, roles & login', () => {
     await page.getByTestId('password-login').uncheck();
     await page.locator('select[name=user_role]').selectOption({ label: 'second' });
     await page.locator('select[name=list_role]').selectOption({ label: 'second' });
+    // fork: the form reloads after saving; wait for it, or the next goto
+    // races the reload and is aborted.
     await Promise.all([
       page.waitForResponse((r) => /\/api\/users\/\d+/.test(r.url()) && r.request().method() === 'PUT'),
+      page.waitForEvent('load'),
       page.getByTestId('btn-save').click(),
     ]);
 

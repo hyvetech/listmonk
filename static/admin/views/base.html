@@ -44,11 +44,12 @@
 	<div id="app" data-sidebar-layout>
 		<aside data-sidebar>
 			<header class="sidebar-branding">
-				<a href="{{ URI "/admin" }}"><img src="{{ URI "/admin/static/logo.svg" }}?v={{ .AssetVersion }}" alt="listmonk" /></a>
+				<a href="{{ URI "/admin" }}">{{ template "admin-logo" }}</a>{{/* fork: inline logo */}}
 			</header>
 			{{ template "admin-sidebar" . }}
 
 			<footer id="footer">
+				{{ template "admin-credit" . }}{{/* fork */}}
 				<span class="text-light text-8" title="Page render time">{{ .ReqDuration }}</span>
 			</footer>
 		</aside>
@@ -61,6 +62,7 @@
 					</button>
 					<a href="{{ URI "/admin" }}"><img src="{{ URI "/admin/static/favicon.png" }}?v={{ .AssetVersion }}" alt="listmonk" /></a>
 				</div>
+				{{ template "brand-switcher" . }}{{/* fork */}}
 				{{ with .Data.Profile }}
 					<ot-dropdown>
 						<button popovertarget="user-menu" type="button" class="user-nav-button ghost small user-trigger">
@@ -84,6 +86,7 @@
 			</header>
 			<div class="container">
 				{{ template "admin-global-notices" . }}
+				{{ template "fork-automation-alerts" . }}{{/* fork */}}
 {{ end }}
 
 {{ define "admin-footer" }}

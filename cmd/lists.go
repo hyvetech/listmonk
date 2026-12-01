@@ -209,6 +209,13 @@ func (a *App) CreateList(c *echo.Context) error {
 		return err
 	}
 
+	// fork: every list belongs to a brand.
+	brandID, err := a.resolveListBrand(c, l.BrandID)
+	if err != nil {
+		return err
+	}
+	l.BrandID = brandID
+
 	out, err := a.core.CreateList(l)
 	if err != nil {
 		return err

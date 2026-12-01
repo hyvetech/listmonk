@@ -28,7 +28,7 @@
 					<legend class="mb-0">{{ $root.L.Tc "globals.terms.template" 1 }}</legend>
 					<select x-model.number="form.archive_template_id" name="archive_template" :disabled="form.content_type === 'visual'" required>
 						<template x-for="t in templatesFor('campaign')" :key="t.id">
-							<option :value="t.id" x-text="t.name"></option>
+							<option :value="t.id" x-text="t.name" :selected="t.id === form.archive_template_id"></option>{{/* fork */}}
 						</template>
 					</select>
 					<button type="button" data-variant="primary" @click="onPreviewArchive">{{ $root.L.T "globals.buttons.preview" }}</button>

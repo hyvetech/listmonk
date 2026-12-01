@@ -110,8 +110,11 @@ type Manager struct {
 	// sending further messages.
 	slidingCount int
 	slidingStart time.Time
+	slidingMut   sync.Mutex // fork: shared by broadcasts and sequences (fork_sequences.go)
 
 	tplFuncs template.FuncMap
+
+	resolver Resolver // fork: per-campaign URLs (fork_urls.go)
 }
 
 // CampaignMessage represents an instance of campaign message to be pushed out,
@@ -129,6 +132,10 @@ type CampaignMessage struct {
 	headers  models.Headers
 
 	pipe *pipe
+
+	// OnDone, if set, is called with the messenger's result for a message
+	// pushed outside a campaign run (fork: sequence sends).
+	OnDone func(error)
 }
 
 // Config has parameters for configuring the manager.
@@ -376,9 +383,9 @@ func (m *Manager) GetTpl(id int) (*models.Template, error) {
 // compiled campaign templates.
 func (m *Manager) TemplateFuncs(c *models.Campaign) template.FuncMap {
 	f := template.FuncMap{
-		"TrackLink": func(url string, msg *CampaignMessage) string {
+		"TrackLink": func(url string, msg *CampaignMessage) (string, error) { // fork: error
 			if m.cfg.DisableTracking {
-				return url
+				return url, nil
 			}
 
 			subUUID := msg.Subscriber.UUID
@@ -386,22 +393,31 @@ func (m *Manager) TemplateFuncs(c *models.Campaign) template.FuncMap {
 				subUUID = dummyUUID
 			}
 
-			return m.trackLink(url, msg.Campaign.UUID, subUUID)
+			u, err := m.campaignURLs(msg.Campaign) // fork: brand URLs; linked media points at the brand host.
+			if err != nil {
+				return "", err
+			}
+			return m.trackLink(u.LinkTrackURL, u.RewriteMediaString(url), msg.Campaign.UUID, subUUID), nil
 		},
-		"TrackView": func(msg *CampaignMessage) template.HTML {
+		"TrackView": func(msg *CampaignMessage) (template.HTML, error) { // fork: error
 			if m.cfg.DisableTracking {
-				return template.HTML("")
+				return template.HTML(""), nil
 			}
 
 			subUUID := msg.Subscriber.UUID
 			if !m.cfg.IndividualTracking {
 				subUUID = dummyUUID
+			}
+
+			u, err := m.campaignURLs(msg.Campaign) // fork
+			if err != nil {
+				return "", err
 			}
 
 			// Use a 1x1 invisible tracking pixel with explicit dimensions and CSS
 			// visibility properties for better anti-spam filter compatibility.
 			return template.HTML(fmt.Sprintf(`<img src="%s" width="1" height="1" style="display:none;max-height:0;max-width:0;opacity:0" alt="">`,
-				fmt.Sprintf(m.cfg.ViewTrackURL, msg.Campaign.UUID, subUUID)))
+				fmt.Sprintf(u.ViewTrackURL, msg.Campaign.UUID, subUUID))), nil
 		},
 		"UnsubscribeURL": func(msg *CampaignMessage) string {
 			return msg.unsubURL
@@ -409,23 +425,28 @@ func (m *Manager) TemplateFuncs(c *models.Campaign) template.FuncMap {
 		"ManageURL": func(msg *CampaignMessage) string {
 			return msg.unsubURL + "?manage=true"
 		},
-		"OptinURL": func(msg *CampaignMessage) string {
+		"OptinURL": func(msg *CampaignMessage) (string, error) { // fork: error
 			// Add list IDs.
 			// TODO: Show private lists list on optin e-mail
-			return fmt.Sprintf(m.cfg.OptinURL, msg.Subscriber.UUID, "")
+			u, err := m.campaignURLs(msg.Campaign)
+			return fmt.Sprintf(u.OptinURL, msg.Subscriber.UUID, ""), err
 		},
-		"MessageURL": func(msg *CampaignMessage) string {
-			return fmt.Sprintf(m.cfg.MessageURL, c.UUID, msg.Subscriber.UUID)
+		"MessageURL": func(msg *CampaignMessage) (string, error) { // fork: error
+			u, err := m.campaignURLs(msg.Campaign)
+			return fmt.Sprintf(u.MessageURL, c.UUID, msg.Subscriber.UUID), err
 		},
-		"ArchiveURL": func() string {
-			return m.cfg.ArchiveURL
+		"ArchiveURL": func() (string, error) { // fork: error
+			u, err := m.campaignURLs(c)
+			return u.ArchiveURL, err
 		},
-		"RootURL": func() string {
-			return m.cfg.RootURL
+		"RootURL": func() (string, error) { // fork: error
+			u, err := m.campaignURLs(c)
+			return u.RootURL, err
 		},
 	}
 
 	maps.Copy(f, m.tplFuncs)
+	maps.Copy(f, m.forkTemplateFuncs(c)) // fork
 
 	return f
 }
@@ -554,6 +575,9 @@ func (m *Manager) worker() {
 			if err != nil {
 				m.log.Printf("error sending message in campaign %s: subscriber %d: %v", msg.Campaign.Name, msg.Subscriber.ID, err)
 			}
+			if msg.pipe == nil && msg.OnDone != nil { // fork
+				msg.OnDone(err)
+			}
 
 			// Increment the send rate or the error counter if there was an error.
 			if msg.pipe != nil {
@@ -620,7 +644,7 @@ func (m *Manager) nextCampaigns() ([]*models.Campaign, error) {
 
 // trackLink register a URL and return its UUID to be used in message templates
 // for tracking links.
-func (m *Manager) trackLink(url, campUUID, subUUID string) string {
+func (m *Manager) trackLink(linkTrackURL, url, campUUID, subUUID string) string { // fork: linkTrackURL
 	if m.cfg.DisableTracking {
 		return url
 	}
@@ -630,7 +654,7 @@ func (m *Manager) trackLink(url, campUUID, subUUID string) string {
 	m.linksMut.RLock()
 	if uu, ok := m.links[url]; ok {
 		m.linksMut.RUnlock()
-		return fmt.Sprintf(m.cfg.LinkTrackURL, uu, campUUID, subUUID)
+		return fmt.Sprintf(linkTrackURL, uu, campUUID, subUUID)
 	}
 	m.linksMut.RUnlock()
 
@@ -647,7 +671,7 @@ func (m *Manager) trackLink(url, campUUID, subUUID string) string {
 	m.links[url] = uu
 	m.linksMut.Unlock()
 
-	return fmt.Sprintf(m.cfg.LinkTrackURL, uu, campUUID, subUUID)
+	return fmt.Sprintf(linkTrackURL, uu, campUUID, subUUID)
 }
 
 // sendNotif sends a notification to registered admin e-mails.

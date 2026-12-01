@@ -74,7 +74,8 @@ WHERE ($1 = 0 OR id = $1)
     AND (CARDINALITY($2::campaign_status[]) = 0 OR status = ANY($2))
     AND (CARDINALITY($3::VARCHAR(100)[]) = 0 OR $3 <@ tags)
     AND ($4 = '' OR TO_TSVECTOR(CONCAT(name, ' ', subject)) @@ PLAINTO_TSQUERY($4) OR CONCAT(c.name, ' ', c.subject) ILIKE ('%' || $4 || '%'))
-    AND ($5 = '' OR type = $5::campaign_type)
+    -- fork: no type hides sequence step campaigns; 'all' shows every type.
+    AND (CASE WHEN $5 = '' THEN c.type != 'sequence' WHEN $5 = 'all' THEN TRUE ELSE c.type::TEXT = $5 END)
     -- Get all campaigns or filter by list IDs.
     AND (
         $6 OR EXISTS (
@@ -186,6 +187,8 @@ WITH camps AS (
     LEFT JOIN templates ON (templates.id = campaigns.template_id)
     WHERE (status='running' OR (status='scheduled' AND NOW() >= campaigns.send_at))
     AND NOT(campaigns.id = ANY($1::INT[]))
+    -- fork: sequence steps are sent by the automation worker.
+    AND campaigns.type != 'sequence'
 ),
 campLists AS (
     -- Get the list_ids and their optin statuses for the campaigns found in the previous step.
@@ -456,6 +459,8 @@ WHERE (
             AND ($7 = '' OR type = $7::campaign_type)
     END
 )
+-- fork: sequence step campaigns are deleted with their steps, never here.
+AND c.type != 'sequence'
 -- Get all campaigns or filter by permitted list IDs.
 AND (
     $3 OR EXISTS (

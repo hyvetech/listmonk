@@ -85,6 +85,7 @@ func getI18nLang(lang string, fs stuffbin.FileSystem) (*i18n.I18n, bool, error) 
 	if err != nil {
 		return nil, false, fmt.Errorf("error unmarshalling i18n language: %s: %v", lang, err)
 	}
+	loadForkI18n(i, def, fs) // fork: see FORK_CHANGES.md
 
 	// Load the selected language on top of it.
 	b, err = fs.Read(fmt.Sprintf("/i18n/%s.json", lang))
@@ -94,6 +95,7 @@ func getI18nLang(lang string, fs stuffbin.FileSystem) (*i18n.I18n, bool, error) 
 	if err := i.Load(b); err != nil {
 		return i, true, fmt.Errorf("error loading i18n language file: %s: %v", lang, err)
 	}
+	loadForkI18n(i, lang, fs) // fork: see FORK_CHANGES.md
 
 	return i, true, nil
 }

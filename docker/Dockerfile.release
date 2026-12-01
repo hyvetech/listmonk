@@ -1,0 +1,66 @@
+# fork: release image, built from source in one `docker build` (used by
+# deploy.sh): the admin frontend, the binary for the target platform and the
+# stuffbin packing, then the same runtime image as the upstream Dockerfile,
+# which stays as it is.
+#
+#   docker build --platform linux/amd64 -f docker/Dockerfile.release \
+#     --build-arg LISTMONK_VERSION=v7.0.0-beta.1 --build-arg LAST_COMMIT=$(git rev-parse --short HEAD) \
+#     -t listmonk-brands:<tag> .
+#
+# The build stage runs on the build machine's own architecture (no emulation
+# on an Apple Silicon Mac) and cross-compiles the binary for the target.
+
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.3 AS bun
+
+FROM --platform=$BUILDPLATFORM golang:1.27.2-trixie AS build
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+ENV CGO_ENABLED=0
+WORKDIR /src
+
+# Dependencies first, so they're cached between releases.
+RUN go install github.com/knadh/stuffbin/stuffbin@v1.3.0
+COPY go.mod go.sum ./
+RUN go mod download
+COPY static/admin/package.json static/admin/bun.lock static/admin/
+RUN cd static/admin && bun install --frozen-lockfile && touch node_modules/.installed
+
+# Only what the build needs: no local binary, dist, uploads or releases.
+COPY Makefile schema.sql permissions.json config.toml.sample ./
+COPY cmd cmd
+COPY internal internal
+COPY models models
+COPY queries queries
+COPY i18n i18n
+COPY static static
+# Only a prerequisite of the sprite rule in the Makefile; it isn't run.
+COPY scripts/build-icons.py scripts/
+
+# The icon sprite is committed (building it needs github.com), so mark it up to
+# date; rebuild dist from scratch so a stale local copy is never shipped.
+# The build context has no .git (.dockerignore), so the version and commit
+# for `listmonk --version` come in as arguments. They're declared here, not
+# above, so a new commit doesn't invalidate the cached dependency layers.
+ARG TARGETOS
+ARG TARGETARCH
+ARG LISTMONK_VERSION
+ARG LAST_COMMIT
+RUN test -n "$LISTMONK_VERSION" && test -n "$LAST_COMMIT" \
+ || { echo "LISTMONK_VERSION and LAST_COMMIT are required"; exit 1; }
+RUN rm -rf static/admin/dist \
+ && touch static/admin/node_modules/.installed static/admin/assets/static/icons.svg \
+ && make build-frontend \
+ && GOOS=$TARGETOS GOARCH=$TARGETARCH make build LISTMONK_VERSION="$LISTMONK_VERSION" LAST_COMMIT="$LAST_COMMIT" \
+ && make pack-bin
+
+# Runtime: as the upstream Dockerfile (alpine:latest, like upstream; built
+# with --pull, so each release gets the current Alpine fixes).
+FROM alpine:latest
+RUN apk --no-cache add ca-certificates tzdata shadow su-exec
+WORKDIR /listmonk
+COPY --from=build /src/listmonk .
+COPY config.toml.sample config.toml
+COPY docker-entrypoint.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+EXPOSE 9000
+ENTRYPOINT ["docker-entrypoint.sh"]
+CMD ["./listmonk"]

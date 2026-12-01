@@ -139,14 +139,15 @@ test.describe('Forms', () => {
     expect(lists.find((l) => l.id === 2).subscription_status).toBe('unsubscribed');
     expect(lists.find((l) => l.id === 3).subscription_status).toBe('unconfirmed');
 
-    // Unsubscribe from everything and blocklist.
+    // Unsubscribe from everything. Fork: on a brand host this unsubscribes
+    // from every list in the brand and never sets the global blocklist.
     await page.goto(url);
     await page.locator('#privacy-blocklist').check();
     await page.locator('#btn-unsub').click();
 
     const sub0 = (await (await page.request.get('/api/subscribers')).json())
       .data.results.find((s) => s.email === 'test0@test.com');
-    expect(sub0.status).toBe('blocklisted');
+    expect(sub0.status).toBe('enabled');
     expect(sub0.lists.find((l) => l.id === 2).subscription_status).toBe('unsubscribed');
     expect(sub0.lists.find((l) => l.id === 3).subscription_status).toBe('unsubscribed');
   });

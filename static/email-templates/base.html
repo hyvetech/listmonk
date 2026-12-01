@@ -80,8 +80,9 @@
     <div class="gutter">&nbsp;</div>
     <div class="wrap">
         <div class="header">
-            {{ if ne LogoURL "" }}
-                <img src="{{ LogoURL }}" alt="listmonk" />
+            {{ $logo := HeaderLogo . }}
+            {{ if ne $logo "" }}
+                <img src="{{ $logo }}" alt="" />
             {{ end }}
         </div>
 {{ end }}

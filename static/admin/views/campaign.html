@@ -12,6 +12,7 @@
 <script>
 	window._lists = {{ ToJSON $d.AllLists }};
 	window._templates = {{ ToJSON $d.Templates }};
+	window._brandTemplateID = {{ ToJSON .Fork.Brand.DefaultTemplateID }}; {{- /* fork */}}
 	const _camp = {{ ToJSON $c }};
 	const _sel = {{ ToJSON $d.SelectedListIDs }};
 </script>
@@ -35,6 +36,7 @@
 				{{- if not $isNew }}
 					{{ Badge (list (Dot) (.L.T (printf "globals.terms.%s" $c.Status))) (printf "enum status-%s" $c.Status) }}
 					{{- if eq $c.Type "optin" }}{{ Badge (.L.T "lists.optin") "enum optin" }}{{ end }}
+					{{- if eq $c.Type "sequence" }}<a href="{{ URI "/admin/automations/sequences/by-campaign" }}/{{ $c.ID }}" class="button small outline" data-testid="btn-back-to-sequence">{{ Icon "chevron-left" }} {{ .L.T "sequences.backToSequence" }}</a>{{ end }}{{/* fork */}}
 				{{- end }}
 			</div>
 		</div>
@@ -82,6 +84,7 @@
 				<button type="button" role="tab" id="attribs">{{ Icon "code" }} {{ .L.T "globals.terms.attribs" }} <span x-cloak x-show="form.attribsStr.trim() !== '' && form.attribsStr.trim() !== '{}'">{{ Icon "check-circle" }}</span></button>
 				<button type="button" role="tab" id="attachments">{{ Icon "paperclip" }} {{ .L.T "globals.terms.attachments" }} <span x-cloak x-show="form.media.length" x-text="`(${form.media.length})`"></span></button>
 				<button type="button" role="tab" id="archive">{{ Icon "archive" }} {{ .L.T "globals.terms.archive" }} <span x-cloak x-show="form.archive">{{ Icon "check-circle" }}</span></button>
+				{{- if and ($d.Can "automations:get") (ne .Fork.Brand.ID 0) }}{{ template "campaign-link-actions-tab" . }}{{ end }}{{/* fork */}}
 			</div>
 
 			<ot-dropdown class="content-settings" x-cloak x-show="activeTab === 'content'">
@@ -103,7 +106,7 @@
 							<label>{{ .L.Tc "globals.terms.template" 1 }}</label>
 							<select x-model.number="form.template_id" :disabled="!canEdit" name="template">
 								<template x-for="t in templatesFor('campaign')" :key="t.id">
-									<option :value="t.id" x-text="t.name"></option>
+									<option :value="t.id" x-text="t.name" :selected="t.id === form.template_id"></option>{{/* fork */}}
 								</template>
 							</select>
 						</div>
@@ -116,7 +119,7 @@
 								<select x-model.number="visualTemplateId" :disabled="!canEdit" name="template">
 									<option value="">{{ .L.T "globals.terms.none" }}</option>
 									<template x-for="t in templatesFor('campaign_visual')" :key="t.id">
-										<option :value="t.id" x-text="t.name"></option>
+										<option :value="t.id" x-text="t.name" :selected="t.id === visualTemplateId"></option>{{/* fork */}}
 									</template>
 								</select>
 								<button type="button" data-variant="primary" @click="onImportVisualTpl" :disabled="!canEdit || !visualTemplateId">{{ .L.T "globals.terms.import" }}</button>
@@ -133,6 +136,7 @@
 			<div role="tabpanel">{{ template "campaign-attribs" dict "Root" . "CanManage" $canManage "CanSend" $canSend }}</div>
 			<div role="tabpanel">{{ template "campaign-attachments" dict "Root" . "CanManage" $canManage "CanSend" $canSend }}</div>
 			<div role="tabpanel">{{ template "campaign-archive" dict "Root" . "CanManage" $canManage "CanSend" $canSend }}</div>
+			{{- if and ($d.Can "automations:get") (ne .Fork.Brand.ID 0) }}<div role="tabpanel">{{ template "campaign-link-actions" dict "Root" . "CampaignID" $c.ID "CanManage" (and $canManage ($d.Can "automations:manage")) }}</div>{{ end }}{{/* fork */}}
 		</ot-tabs>
 	{{- end }}
 

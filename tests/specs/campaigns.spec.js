@@ -96,7 +96,8 @@ async function preview(page, text) {
 }
 
 test.beforeEach(async ({ browser }) => {
-  await resetDB(browser);
+  // Fork: the senders used below must be the default brand's.
+  await resetDB(browser, { brandFrom: ['Sender <sender@example.com>', 'New <new@example.com>'] });
 });
 
 test('shows the seeded campaign and previews it from the listing', async ({ page }) => {

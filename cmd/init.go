@@ -70,6 +70,7 @@ const (
 // UrlConfig contains various URL constants used in the app.
 type UrlConfig struct {
 	RootURL      string `koanf:"root_url"`
+	AdminURL     string // fork: app.admin_url, or RootURL in single-host mode.
 	RootPath     string
 	LogoURL      string `koanf:"logo_url"`
 	FaviconURL   string `koanf:"favicon_url"`
@@ -189,6 +190,12 @@ func initFlags(ko *koanf.Koanf) {
 	f.String("i18n-dir", "", "(optional) path to directory with i18n language files")
 	f.Bool("yes", false, "assume 'yes' to prompts during --install/upgrade")
 	f.Bool("passive", false, "run in passive mode where campaigns are not processed")
+	f.Int("move-list", 0, "fork: move the list with this ID to the brand in --to-brand (shows the plan first; --yes skips the prompt)") // fork
+	f.Int("to-brand", 0, "fork: brand ID for --move-list")                                                                              // fork
+
+	// fork: consolidating installs.
+	f.Bool("with-history", false, "fork: --move-list also moves finished campaigns, keeping their links working on the old host")
+	f.String("merge-instance", "", "fork: copy the install with this Postgres DSN (upgraded with this build) into the brand in --to-brand, keeping the UUIDs in its sent e-mails")
 	if err := f.Parse(os.Args[1:]); err != nil {
 		lo.Fatalf("error loading flags: %v", err)
 	}
@@ -493,16 +500,18 @@ func initSettings(query string, db *sqlx.DB, ko *koanf.Koanf) {
 
 func initUrlConfig(ko *koanf.Koanf) *UrlConfig {
 	root := strings.TrimSuffix(ko.String("app.root_url"), "/")
+	admin := forkAdminURL(ko) // fork
 
 	// rootPath is the path component of the root URL set in config.
 	// It's used as the base path for all admin/static asset URLs.
 	var rootPath string
-	if u, err := url.Parse(root); err == nil {
+	if u, err := url.Parse(admin); err == nil { // fork: the admin URL's path
 		rootPath = "/" + strings.TrimSuffix(u.Path, "/")
 	}
 
 	return &UrlConfig{
 		RootURL:    root,
+		AdminURL:   admin, // fork
 		RootPath:   rootPath,
 		LogoURL:    ko.String("app.logo_url"),
 		FaviconURL: ko.String("app.favicon_url"),
@@ -1032,7 +1041,7 @@ func initHTTPServer(cfg *Config, urlCfg *UrlConfig, i *i18n.I18n, fs stuffbin.Fi
 		PubRenderer: &pubTplRenderer{
 			templates:           pubTpl,
 			SiteName:            cfg.SiteName,
-			RootURL:             urlCfg.RootURL,
+			RootURL:             urlCfg.AdminURL, // fork: brand hosts override it per request
 			LogoURL:             urlCfg.LogoURL,
 			FaviconURL:          urlCfg.FaviconURL,
 			AssetVersion:        cfg.AssetVersion,
@@ -1044,7 +1053,7 @@ func initHTTPServer(cfg *Config, urlCfg *UrlConfig, i *i18n.I18n, fs stuffbin.Fi
 		AdminRenderer: &adminTplRenderer{
 			templates:          adminTpl,
 			SiteName:           cfg.SiteName,
-			RootURL:            urlCfg.RootURL,
+			RootURL:            urlCfg.AdminURL, // fork
 			LogoURL:            urlCfg.LogoURL,
 			FaviconURL:         urlCfg.FaviconURL,
 			AssetVersion:       cfg.AssetVersion,
@@ -1253,7 +1262,7 @@ func awaitReload(sigChan chan os.Signal, closerWait chan bool, closer func()) ch
 func initTplFuncs(i *i18n.I18n, u *UrlConfig) template.FuncMap {
 	funcs := template.FuncMap{
 		"RootURL": func() string {
-			return u.RootURL
+			return u.AdminURL // fork: used by admin notification e-mails
 		},
 		// URI prefixes an absolute app path with the root path (if any) so that
 		// server-rendered links/assets resolve correctly when the app is hosted
@@ -1393,6 +1402,7 @@ func initTplFuncs(i *i18n.I18n, u *UrlConfig) template.FuncMap {
 	delete(sprigFuncs, "getHostByName")
 
 	maps.Copy(funcs, sprigFuncs)
+	maps.Copy(funcs, forkTplFuncs(u)) // fork
 
 	return funcs
 }
@@ -1412,7 +1422,7 @@ func initAuth(co *core.Core, db *sql.DB, ko *koanf.Koanf) (bool, *auth.Auth) {
 			AutoCreateUsers:   ko.Bool("security.oidc.auto_create_users"),
 			DefaultUserRoleID: ko.Int("security.oidc.default_user_role_id"),
 			DefaultListRoleID: ko.Int("security.oidc.default_list_role_id"),
-			RedirectURL:       fmt.Sprintf("%s/auth/oidc", strings.TrimRight(ko.String("app.root_url"), "/")),
+			RedirectURL:       fmt.Sprintf("%s/auth/oidc", forkAdminURL(ko)), // fork
 		}
 	}
 

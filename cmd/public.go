@@ -89,6 +89,7 @@ type adminTplData struct {
 	ReqDuration        string
 	Data               any
 	L                  *i18n.I18n
+	Fork               forkAdminData // fork: brand switcher
 }
 
 type publicTpl struct {
@@ -144,7 +145,7 @@ var (
 
 // Render executes and renders a template for echo.
 func (t *pubTplRenderer) Render(c *echo.Context, w io.Writer, name string, data any) error {
-	return t.templates.ExecuteTemplate(w, name, tplData{
+	d := tplData{
 		SiteName:            t.SiteName,
 		RootURL:             t.RootURL,
 		LogoURL:             t.LogoURL,
@@ -156,7 +157,10 @@ func (t *pubTplRenderer) Render(c *echo.Context, w io.Writer, name string, data 
 		IndividualTracking:  t.IndividualTracking,
 		Data:                data,
 		L:                   c.Get("app").(*App).i18n,
-	})
+	}
+	applyBrandBranding(c, &d) // fork
+
+	return t.templates.ExecuteTemplate(w, name, d)
 }
 
 // Render executes and renders an admin template for echo.
@@ -166,6 +170,7 @@ func (t *adminTplRenderer) Render(c *echo.Context, w io.Writer, name string, dat
 	if err != nil {
 		return err
 	}
+	fork := app.forkAdminData(c, &configJS) // fork: selected brand
 
 	// Compute request duration.
 	var reqDuration string
@@ -186,6 +191,7 @@ func (t *adminTplRenderer) Render(c *echo.Context, w io.Writer, name string, dat
 		ReqDuration:        reqDuration,
 		Data:               data,
 		L:                  app.i18n,
+		Fork:               fork,
 	})
 }
 
@@ -211,6 +217,7 @@ func (a *App) GetPublicLists(c *echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("public.errorFetchingLists"))
 	}
+	lists = publicBrandLists(c, lists) // fork
 
 	type list struct {
 		UUID string `json:"uuid"`
@@ -330,6 +337,7 @@ func (a *App) SubscriptionPage(c *echo.Context) error {
 
 			out.Subscriptions = append(out.Subscriptions, s)
 		}
+		out.Subscriptions = publicBrandSubscriptions(c, out.Subscriptions) // fork
 	}
 
 	return c.Render(http.StatusOK, "subscription", out)
@@ -459,6 +467,7 @@ func (a *App) OptinPage(c *echo.Context) error {
 		return c.Render(http.StatusInternalServerError, tplMessage,
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorFetchingLists")))
 	}
+	lists, req.ListUUIDs = publicBrandOptinLists(c, lists) // fork
 
 	// There are no lists to confirm.
 	if len(lists) == 0 {
@@ -519,6 +528,7 @@ func (a *App) SubscriptionFormPage(c *echo.Context) error {
 		return c.Render(http.StatusInternalServerError, tplMessage,
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorFetchingLists")))
 	}
+	lists = publicBrandLists(c, lists) // fork
 
 	// There are no public lists available for subscription.
 	if len(lists) == 0 {
@@ -712,7 +722,7 @@ func (a *App) SelfExportSubscriberData(c *echo.Context) error {
 	// list subscriptions, campaign views, and link clicks. Names of
 	// private lists are replaced with "Private list".
 	subUUID := c.Param("subUUID")
-	data, b, err := a.exportSubscriberData(0, subUUID, a.cfg.Privacy.Exportable)
+	data, b, err := a.exportSubscriberData(0, 0, subUUID, a.cfg.Privacy.Exportable) // fork: replaced by BrandSelfExport on brand hosts
 	if err != nil {
 		a.log.Printf("error exporting subscriber data: %s", err)
 		return c.Render(http.StatusInternalServerError, tplMessage,
@@ -810,6 +820,10 @@ func drawTransparentImage(h, w int) []byte {
 // The bool indicates whether there was subscription to an optin list so that
 // an appropriate message can be shown.
 func (a *App) processSubForm(c *echo.Context) (bool, error) {
+	if a.fork != nil { // fork: always; brand hosts serve every public page
+		return a.brandProcessSubForm(c)
+	}
+
 	// Get and validate fields.
 	var req struct {
 		Name          string   `form:"name" json:"name"`

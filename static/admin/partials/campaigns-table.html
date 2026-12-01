@@ -94,6 +94,7 @@
 									{{- if eq .Type "optin" }}
 										<a href="{{ $tableBase }}?{{ $d.Page.Encode "type" "page" }}&type=optin" title="{{ $root.L.T "globals.buttons.filter" }} {{ $root.L.T "lists.optin" }}">{{ Badge (list (Icon "user-check") ($root.L.T "lists.optin")) "small outline" }}</a>
 									{{- end }}
+									{{- if eq .Type "sequence" }}{{ Badge (list (Icon "activity") ($root.L.T "sequences.step")) "small outline" }}{{ end }}{{/* fork */}}
 									<div class="subject text-8 text-light">
 										<a href="{{ $base }}/{{ .ID }}" class="unstyled">{{ .Subject }}</a>
 									</div>

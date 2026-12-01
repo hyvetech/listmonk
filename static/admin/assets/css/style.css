@@ -606,10 +606,16 @@ aside[data-sidebar] {
             background: transparent;
         }
 
-        img {
+        img,
+        svg {
             display: block;
             height: 17px;
             width: auto;
+        }
+
+        /* fork: the inline logo's text takes the theme's text colour. */
+        svg {
+            color: var(--foreground);
         }
     }
 
@@ -2178,5 +2184,225 @@ section.users {
             max-width: 100%;
             overflow-y: auto;
         }
+    }
+}
+
+/* fork: brand switcher in the main bar. */
+.main-bar .brand-switcher {
+    margin-inline-end: var(--space-4);
+
+    select {
+        width: auto;
+        max-width: 16rem;
+        margin: 0;
+    }
+}
+
+/* fork: Oat only styles hints inside [data-field]. Hints placed elsewhere
+   (under a checkbox, at the top of a card, under a table) get the same look,
+   on their own line. */
+[data-hint]:not([data-field] [data-hint]) {
+    display: block;
+    font-size: var(--text-8);
+    font-weight: var(--font-normal);
+    color: var(--muted-foreground);
+    margin-block-start: var(--space-1);
+}
+
+/* fork: subscriber tags. A chip takes the tag's colour (--tag-color). */
+.tag-chip {
+    --tag-color: var(--muted-foreground, #6b7280);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1, 0.25rem);
+    background: color-mix(in srgb, var(--tag-color) 15%, transparent);
+    color: var(--tag-color);
+    border: 1px solid color-mix(in srgb, var(--tag-color) 40%, transparent);
+
+    /* Oat hides a badge's nested button until hover (absolutely placed,
+       transparent, no pointer events): here the remove x is always there
+       and clickable, also on touch screens. */
+    .tag-remove {
+        position: static;
+        opacity: 1;
+        pointer-events: auto;
+        background: none;
+        padding: 0;
+        min-height: 0;
+        height: auto;
+        color: inherit;
+
+        svg {
+            width: 0.8rem;
+            height: 0.8rem;
+        }
+    }
+}
+
+.subscriber-tags {
+    flex-wrap: wrap;
+    margin-top: var(--space-2, 0.5rem);
+
+    & select.tag-add {
+        width: auto;
+        margin: 0;
+    }
+}
+
+/* fork: the condition builder. */
+.condition-builder {
+    .cond-row {
+        flex-wrap: wrap;
+        align-items: center;
+
+        select,
+        input {
+            width: auto;
+            margin: 0;
+        }
+    }
+
+    .small-input {
+        max-width: 10rem;
+    }
+
+    .cond-group {
+        padding: var(--space-3, 0.75rem);
+    }
+}
+
+/* Wide dialog for conditions and steps. The width goes on the dialog itself
+   (Oat caps dialogs at 32rem; a wider card overflowed sideways, hiding the
+   padding and the footer). The body scrolls; the header and the footer with
+   the Close/Save buttons stay in view. */
+dialog.condition-dialog {
+    width: min(100% - 2rem, 56rem);
+    overflow: hidden;
+
+    .dialog-card {
+        display: flex;
+        flex-direction: column;
+        max-height: 85vh;
+    }
+
+    .dialog-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+    }
+
+    .dialog-foot {
+        border-top: 1px solid var(--border);
+        padding-block-start: var(--space-3);
+    }
+
+    select.small-input {
+        width: auto;
+    }
+}
+
+/* fork: sequences. */
+.badge {
+    &.seq-status-active {
+        --badge-fg: var(--tone-blue);
+        --badge-bg: var(--tone-blue-bg);
+    }
+
+    &.seq-status-paused {
+        --badge-fg: var(--tone-violet);
+        --badge-bg: var(--tone-violet-bg);
+    }
+}
+
+.sequence {
+    .step-card {
+        padding: var(--space-3, 0.75rem) var(--space-4, 1rem);
+
+        &.step-paused,
+        &.step-archived {
+            opacity: 0.6;
+        }
+    }
+
+    .step-insert {
+        text-align: center;
+    }
+
+    .small-input {
+        max-width: 8rem;
+    }
+}
+
+/* fork: a subscriber's event history. */
+.sub-events {
+    .event-detail {
+        overflow-wrap: anywhere;
+
+        small {
+            margin-inline-start: var(--space-2);
+        }
+    }
+
+    .event-when {
+        white-space: nowrap;
+    }
+}
+
+/* fork: the sidebar footer holds the "Built by Hyvetech" credit and the
+   page render time on one line: the credit left, the time right. On hover
+   the mark lights up in the brand colour and the text strengthens. */
+aside[data-sidebar] > footer#footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    white-space: nowrap;
+
+    > span {
+        flex-shrink: 0;
+    }
+
+    .sidebar-credit {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-width: 0;
+        padding: 0;
+        font-size: var(--text-8);
+        color: var(--faint-foreground);
+        text-decoration: none;
+        background: transparent;
+
+        span {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            transition: color 0.15s ease;
+        }
+
+        svg {
+            flex-shrink: 0;
+            width: 14px;
+            height: 14px;
+            fill: currentColor;
+            transition: color 0.15s ease;
+        }
+
+        &:hover {
+            background: transparent;
+
+            span {
+                color: var(--foreground);
+            }
+
+            svg {
+                color: #ffe000; /* Hyvetech yellow */
+            }
+        }
+    }
+}
+
+@media (max-width: 769px) {
+    aside[data-sidebar] > footer#footer .sidebar-credit {
+        display: none;
     }
 }

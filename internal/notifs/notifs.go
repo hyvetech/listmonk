@@ -72,6 +72,15 @@ func NotifySystem(subject, tplName string, data any, hdr textproto.MIMEHeader) e
 
 // Notify sends out an e-mail notification.
 func Notify(toEmails []string, subject, tplName string, data any, hdr textproto.MIMEHeader) error {
+	return NotifyFrom("", toEmails, subject, tplName, data, hdr) // fork
+}
+
+// NotifyFrom is Notify from the given From address; "" uses the default.
+// Fork: brand e-mails (opt-in confirmations) go out from the brand's address.
+func NotifyFrom(from string, toEmails []string, subject, tplName string, data any, hdr textproto.MIMEHeader) error {
+	if from == "" {
+		from = no.opt.FromEmail
+	}
 	if len(toEmails) == 0 {
 		return nil
 	}
@@ -98,7 +107,7 @@ func Notify(toEmails []string, subject, tplName string, data any, hdr textproto.
 	m := models.Message{
 		Messenger:   email.MessengerName,
 		ContentType: no.opt.ContentType,
-		From:        no.opt.FromEmail,
+		From:        from, // fork
 		To:          toEmails,
 		Subject:     subject,
 		Body:        body,

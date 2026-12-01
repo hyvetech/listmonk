@@ -57,6 +57,14 @@
         ]
     },
     {
+        "group": "automations",
+        "permissions":
+        [
+            "automations:get",
+            "automations:manage"
+        ]
+    },
+    {
         "group": "users",
         "permissions":
         [

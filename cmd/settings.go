@@ -248,6 +248,9 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 
 	// Always remove the trailing slash from the app root URL.
 	set.AppRootURL = strings.TrimRight(set.AppRootURL, "/")
+	if err := a.validateAdminURL(&set); err != nil { // fork
+		return err
+	}
 
 	// Bounce boxes.
 	for i, s := range set.BounceBoxes {

@@ -1,0 +1,75 @@
+{{- /* fork: the actions editor (sequence step actions, rule actions),
+	bound to `actions` (rows of {key, type, target}), `actionTargets(type)`
+	and `onAddAction()` in scope. */ -}}
+{{ define "actions-editor" }}
+{{- $L := .Root.L -}}
+<template x-for="(a, k) in actions" :key="a.key">
+	<div class="hstack gap-2">
+		<select x-model="a.type" @change="a.target = 0" aria-label="{{ $L.T "sequences.action" }}" data-testid="action-type">
+			<option value="add_tag">{{ $L.T "sequences.action.add_tag" }}</option>
+			<option value="remove_tag">{{ $L.T "sequences.action.remove_tag" }}</option>
+			<option value="enroll_in_sequence">{{ $L.T "sequences.action.enroll_in_sequence" }}</option>
+			<option value="stop_sequence">{{ $L.T "sequences.action.stop_sequence" }}</option>
+			<option value="add_to_list">{{ $L.T "sequences.action.add_to_list" }}</option>
+			<option value="remove_from_list">{{ $L.T "sequences.action.remove_from_list" }}</option>
+		</select>
+		<select x-model.number="a.target" aria-label="{{ $L.T "sequences.actionTarget" }}" data-testid="action-target">
+			<option value="0" disabled :selected="!a.target">…</option>
+			<template x-for="o in actionTargets(a.type)" :key="o.id"><option :value="o.id" x-text="o.name" :selected="o.id === a.target"></option></template>
+		</select>
+		<button type="button" class="ghost icon" @click="actions.splice(k, 1)" aria-label="{{ $L.T "globals.buttons.delete" }}">{{ Icon "x" }}</button>
+	</div>
+</template>
+<div><button type="button" class="small outline" @click="onAddAction" data-testid="btn-add-action">{{ Icon "plus" }} {{ $L.T "sequences.addAction" }}</button></div>
+{{ end }}
+
+{{- /* fork: the campaign editor's Link actions tab: clicking a tracked
+	link of the e-mail adds a tag or enrolls in a sequence (a link rule). */ -}}
+{{ define "campaign-link-actions-tab" }}
+<button type="button" role="tab" id="link-actions" data-testid="tab-link-actions">{{ Icon "link-2" }} {{ .L.T "rules.linkActions" }}</button>
+{{ end }}
+
+{{ define "campaign-link-actions" }}
+{{- $root := .Root -}}
+{{- $L := $root.L -}}
+<section class="vstack gap-4" x-data="linkActions({ campaignID: {{ .CampaignID }}, canManage: {{ .CanManage }} })" data-testid="link-actions">
+	<p class="text-muted">{{ $L.T "rules.linkActionsHelp" }}</p>
+	{{- if not $root.ConfigJS.Privacy.IndividualTracking }}
+		<div role="alert" data-variant="warning">{{ $L.T "automation.trackingOff" }}</div>
+	{{- end }}
+	<div><button type="button" class="small outline" @click="load" :disabled="isLoading('linkActions')" data-testid="btn-link-actions-refresh">{{ Icon "refresh-cw" }} {{ $L.T "rules.linkActionsRefresh" }}</button></div>
+
+	<template x-if="loaded && !urls.length">
+		<p data-testid="link-actions-empty">{{ $L.T "rules.linkActionsNone" }}</p>
+	</template>
+
+	<template x-for="url in urls" :key="url">
+		<fieldset class="card vstack gap-2" data-testid="link-action-url">
+			<legend class="text-break" x-text="url"></legend>
+			<ul class="vstack gap-1">
+				<template x-for="r in rulesFor(url)" :key="r.id">
+					<li class="hstack gap-2" data-testid="link-action-rule">
+						<a :href="ruleURL(r)" x-text="describe(r)"></a>
+						<span class="badge small" x-show="!r.enabled">{{ $L.T "rules.disabled" }}</span>
+						<span class="text-muted text-7" x-text="ts('rules.numRuns', { num: r.runs })"></span>
+					</li>
+				</template>
+			</ul>
+			<template x-if="canManage">
+				<form class="hstack gap-2" @submit.prevent="onAdd(url)">
+					<select x-model="form[url].type" @change="form[url].target = 0" aria-label="{{ $L.T "sequences.action" }}" data-testid="link-action-type">
+						<option value="add_tag">{{ $L.T "rules.link.add_tag" }}</option>
+						<option value="enroll_in_sequence">{{ $L.T "rules.link.enroll_in_sequence" }}</option>
+					</select>
+					<select x-model.number="form[url].target" required aria-label="{{ $L.T "sequences.actionTarget" }}" data-testid="link-action-target">
+						<option value="0" disabled :selected="!form[url].target">…</option>
+						<template x-for="o in targets(form[url].type)" :key="o.id"><option :value="o.id" x-text="o.name"></option></template>
+					</select>
+					<button type="submit" class="small" :disabled="!form[url].target || isLoading('linkActions')" data-testid="btn-add-link-action">{{ Icon "plus" }} {{ $L.T "globals.buttons.add" }}</button>
+				</form>
+			</template>
+		</fieldset>
+	</template>
+</section>
+<script type="module" src="{{ URI "/admin/static/js/views/link-actions.js" }}?v={{ $root.AssetVersion }}" defer></script>
+{{ end }}

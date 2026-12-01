@@ -1,0 +1,83 @@
+# Example Docker Swarm stack for the brands fork behind Traefik: one admin
+# host and two brand hosts, with the public signup API blocked and the
+# hosted subscription pages rate-limited per client IP. Replace the hosts,
+# network, database and secret names with yours.
+#
+#   export PGHOST=<postgres service name> PGNET=<network shared with Postgres>
+#   docker stack deploy -c stack.yml listmonk
+#
+# deploy.sh updates the image line on each deploy (STACK_FILES in deploy.env).
+version: "3.8"
+services:
+  app:
+    image: listmonk-brands:7.0.0-beta.1-0000000
+    command: ["./listmonk", "--config", ""]
+    networks: [db]
+    environment:
+      LISTMONK_app__address: 0.0.0.0:9000
+      LISTMONK_db__host: ${PGHOST}
+      LISTMONK_db__port: "5432"
+      LISTMONK_db__user: listmonk
+      LISTMONK_db__password_FILE: /run/secrets/listmonk_db_password
+      LISTMONK_db__database: listmonk
+      LISTMONK_db__ssl_mode: disable
+      LISTMONK_db__max_open: "10"
+      LISTMONK_db__max_idle: "5"
+      LISTMONK_db__max_lifetime: 300s
+      TZ: Etc/UTC
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:9000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    secrets: [listmonk_db_password]
+    volumes:
+      - /srv/listmonk/uploads:/listmonk/uploads
+    deploy:
+      replicas: 1   # one instance: two would run two campaign managers
+      resources:
+        limits:
+          memory: 256M
+      labels:
+        - traefik.enable=true
+        - traefik.http.services.listmonk.loadbalancer.server.port=9000
+
+        # The admin host (Settings → General → Admin URL) and the brand hosts
+        # (each brand's root URL).
+        - traefik.http.routers.listmonk.rule=Host(`admin.example.com`) || Host(`mail.brand-a.example`) || Host(`mail.brand-b.example`)
+        - traefik.http.routers.listmonk.entrypoints=https
+        - traefik.http.routers.listmonk.tls=true
+        - traefik.http.routers.listmonk.tls.certresolver=le
+        - traefik.http.routers.listmonk.priority=100
+        - traefik.http.routers.listmonk.service=listmonk
+
+        # Block the public signup API if nothing uses it (the hosted form
+        # still works). Priority 300 beats the others.
+        - traefik.http.routers.listmonk-api-block.rule=(Host(`mail.brand-a.example`) || Host(`mail.brand-b.example`)) && PathPrefix(`/api/public/subscription`)
+        - traefik.http.routers.listmonk-api-block.entrypoints=https
+        - traefik.http.routers.listmonk-api-block.tls.certresolver=le
+        - traefik.http.routers.listmonk-api-block.priority=300
+        - traefik.http.routers.listmonk-api-block.service=listmonk
+        - traefik.http.routers.listmonk-api-block.middlewares=listmonk-deny
+        - traefik.http.middlewares.listmonk-deny.ipallowlist.sourcerange=127.0.0.1/32
+
+        # Rate-limit the hosted form, opt-in and unsubscribe pages.
+        - traefik.http.routers.listmonk-signup.rule=(Host(`mail.brand-a.example`) || Host(`mail.brand-b.example`)) && PathPrefix(`/subscription`)
+        - traefik.http.routers.listmonk-signup.entrypoints=https
+        - traefik.http.routers.listmonk-signup.tls.certresolver=le
+        - traefik.http.routers.listmonk-signup.priority=200
+        - traefik.http.routers.listmonk-signup.service=listmonk
+        - traefik.http.routers.listmonk-signup.middlewares=listmonk-signup-rl
+        - traefik.http.middlewares.listmonk-signup-rl.ratelimit.average=6
+        - traefik.http.middlewares.listmonk-signup-rl.ratelimit.period=1m
+        - traefik.http.middlewares.listmonk-signup-rl.ratelimit.burst=12
+
+networks:
+  db:
+    external: true
+    name: ${PGNET}
+
+secrets:
+  listmonk_db_password:
+    external: true

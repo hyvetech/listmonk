@@ -50,7 +50,7 @@ func (a *App) ViewImport(c *echo.Context) error {
 		SelectedLists: selected,
 
 		// Live import stats.
-		Status: a.importer.GetStats(),
+		Status: a.importStats(c), // fork: brand scope
 	}
 
 	return c.Render(http.StatusOK, "admin-import", data)
@@ -70,6 +70,7 @@ func (a *App) ImportSubscribers(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest,
 			a.i18n.Ts("globals.messages.invalidParams", "error", err.Error()))
 	}
+	opt = a.brandImportOpt(c, opt) // fork: brand scope
 
 	// Filter list IDs against the current user's permitted lists.
 	// Blocklist mode doesn't require list subscriptions.
@@ -138,6 +139,7 @@ func (a *App) ImportSubscribers(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError,
 			a.i18n.Ts("import.errorStarting", "error", err.Error()))
 	}
+	a.startedImport(c) // fork: brand scope
 	go sess.Start()
 
 	if strings.HasSuffix(strings.ToLower(file.Filename), ".csv") {
@@ -163,13 +165,13 @@ func (a *App) ImportSubscribers(c *echo.Context) error {
 
 // GetImportSubscribers returns import statistics.
 func (a *App) GetImportSubscribers(c *echo.Context) error {
-	s := a.importer.GetStats()
+	s := a.importStats(c) // fork: brand scope
 	return c.JSON(http.StatusOK, okResp{s})
 }
 
 // GetImportSubscriberStats returns import statistics.
 func (a *App) GetImportSubscriberStats(c *echo.Context) error {
-	return c.JSON(http.StatusOK, okResp{string(a.importer.GetLogs())})
+	return c.JSON(http.StatusOK, okResp{string(a.importLogs(c))}) // fork: brand scope
 }
 
 // StopImportSubscribers sends a stop signal to the importer.

@@ -9,6 +9,7 @@
 {{- $orderBy := $d.Page.Param "order_by" -}}
 {{- $order := $d.Page.Param "order" -}}
 {{- $tags := $d.Page.Param "tag" -}}
+{{- $allBrands := and (eq .Fork.Brand.ID 0) (gt (len .Fork.Brands) 1) -}}{{/* fork */}}
 
 <section class="lists" x-data="listsView">
 	<header class="hstack justify-between page-header">
@@ -70,6 +71,7 @@
 					<tr>
 						<th width="5%"><input type="checkbox" aria-label="{{ .L.T "globals.buttons.toggleSelect" }}"></th>
 						<th width="27%">{{ $d.Page.SortLink (URI "/admin/lists") "name" (.L.T "globals.fields.name") }}</th>
+						{{- if $allBrands }}<th>{{ .L.T "brands.brand" }}</th>{{ end }}{{/* fork */}}
 						<th width="22%">{{ $d.Page.SortLink (URI "/admin/lists") "type" (.L.T "globals.fields.type") }}</th>
 						<th width="20%" class="subscribers">{{ $d.Page.SortLink (URI "/admin/lists") "subscriber_count" (.L.T "globals.terms.subscribers") }}</th>
 						<th width="12%">{{ $d.Page.SortLink (URI "/admin/lists") "created_at" (.L.T "globals.fields.createdAt") }}</th>
@@ -92,6 +94,7 @@
 									</div>
 								</div>
 							</td>
+							{{- if $allBrands }}{{ $bid := .BrandID }}<td data-testid="list-brand-cell">{{ range $.Fork.Brands }}{{ if eq .ID $bid }}{{ .Name }}{{ end }}{{ end }}</td>{{ end }}{{/* fork */}}
 							<td>
 								<div class="hstack">
 									{{- $typeIcon := "eye-off" }}{{ if eq .Type "public" }}{{ $typeIcon = "eye" }}{{ end }}

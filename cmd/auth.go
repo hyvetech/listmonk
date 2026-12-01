@@ -179,7 +179,7 @@ func (a *App) Logout(c *echo.Context) error {
 	// There might be an OIDC logout URL to redirect to.
 	var logoutURL string
 	if err == nil && token != "" {
-		logoutURL, err = a.auth.GetOIDCLogoutURL(token, a.urlCfg.RootURL+uriAdmin+"/login")
+		logoutURL, err = a.auth.GetOIDCLogoutURL(token, a.urlCfg.AdminURL+uriAdmin+"/login") // fork: AdminURL
 		if err != nil {
 			a.log.Printf("error getting OIDC logout URL: %v", err)
 		}
@@ -233,7 +233,7 @@ func (a *App) setOIDCVerifierCookie(c *echo.Context, verifier string) {
 		Name:     "oidc_code_verifier",
 		Value:    verifier,
 		HttpOnly: true,
-		Secure:   strings.HasPrefix(a.urlCfg.RootURL, "https://"),
+		Secure:   strings.HasPrefix(a.urlCfg.AdminURL, "https://"), // fork: AdminURL
 		Path:     "/",
 		SameSite: http.SameSiteLaxMode,
 	}
@@ -674,7 +674,7 @@ func (a *App) doForgotPassword(c *echo.Context) error {
 	tmptokens.Set(email, passwordResetTTL, token)
 
 	// Prepare the reset URL.
-	resetURL := fmt.Sprintf("%s/admin/reset?token=%s&email=%s", a.urlCfg.RootURL, token, url.QueryEscape(email))
+	resetURL := fmt.Sprintf("%s/admin/reset?token=%s&email=%s", a.urlCfg.AdminURL, token, url.QueryEscape(email)) // fork: AdminURL
 
 	// Prepare the email.
 	var msg bytes.Buffer

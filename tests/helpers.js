@@ -1,4 +1,5 @@
 import { execSync, execFileSync, spawn } from 'node:child_process';
+import { openSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from '@playwright/test';
 
@@ -8,6 +9,14 @@ const ROOT = '..';
 const CONFIG = process.env.LISTMONK_CONFIG || process.env.DEV_CONFIG || 'config.toml';
 const AUTH_FILE = new URL('.auth/admin.json', import.meta.url).pathname;
 const ENV = { ...process.env, LISTMONK_ADMIN_USER: 'admin', LISTMONK_ADMIN_PASSWORD: 'listmonk' };
+
+// fork: the output of the listmonk servers that resetDB starts, appended to
+// tests/listmonk-server.log (not committed), so a failing run can be read.
+const SERVER_LOG = new URL('listmonk-server.log', import.meta.url).pathname;
+const serverOut = () => {
+  const fd = openSync(SERVER_LOG, 'a');
+  return ['ignore', fd, fd];
+};
 
 // A single SMTP server pointing at MailHog so tests capture (and can assert on) mail.
 const MAILHOG_SMTP = JSON.stringify([{
@@ -51,7 +60,10 @@ export async function login(context) {
 
 // Delete all mail captured by MailHog.
 export async function clearMail() {
-  await fetch(`${MAILHOG_URL}/api/v2/messages`, { method: 'DELETE' });
+  // fork: MailHog deletes all messages on its v1 API (v2 has no DELETE, so
+  // nothing was cleared).
+  const response = await fetch(`${MAILHOG_URL}/api/v1/messages`, { method: 'DELETE' });
+  if (!response.ok) throw new Error(`MailHog returned HTTP ${response.status}`);
 }
 
 // All mail captured by MailHog, newest first.
@@ -85,6 +97,13 @@ function configureSMTP() {
   psql(`UPDATE settings SET value = '${MAILHOG_SMTP}' WHERE key = 'smtp';`);
 }
 
+// Fork: campaigns must send from one of their brand's From addresses. Add
+// extra addresses to the default brand (read at boot, so before start).
+function addDefaultBrandFrom(addresses) {
+  const list = addresses.map((a) => `'${a.replaceAll("'", "''")}'`).join(', ');
+  psql(`UPDATE brands SET from_addresses = from_addresses || ARRAY[${list}] WHERE id = (SELECT MIN(id) FROM brands);`);
+}
+
 // Enable bounce processing + the webhook endpoint, and delete on complaints.
 // Bounce settings are read into config at boot, so this must run before start.
 function configureBounces() {
@@ -101,15 +120,18 @@ function configureBounces() {
 // Wipe and reinstall the DB by restarting listmonk, then refresh the login
 // session (a reinstall clears the DB-backed session). The schema can't be
 // reinstalled under a running server, so the process is killed and relaunched.
-export async function resetDB(browser, { bounces = false } = {}) {
+export async function resetDB(browser, { bounces = false, brandFrom = [] } = {}) {
   try { execSync('pkill -9 listmonk', { stdio: 'ignore' }); } catch { /* none running */ }
   execFileSync('./listmonk', ['--config', CONFIG, '--install', '--yes'], { cwd: ROOT, env: ENV, stdio: 'inherit' });
   configureSMTP();
   if (bounces) {
     configureBounces();
   }
+  if (brandFrom.length) {
+    addDefaultBrandFrom(brandFrom);
+  }
   spawn('./listmonk', ['--config', CONFIG, '--static-dir', 'static'], {
-    cwd: ROOT, env: ENV, detached: true, stdio: 'ignore',
+    cwd: ROOT, env: ENV, detached: true, stdio: serverOut(),
   }).unref();
 
   for (let i = 0; i < 100; i += 1) {
@@ -138,7 +160,7 @@ export async function resetDBBlank() {
   execFileSync('./listmonk', ['--config', CONFIG, '--install', '--yes'], { cwd: ROOT, env, stdio: 'inherit' });
   configureSMTP();
   spawn('./listmonk', ['--config', CONFIG, '--static-dir', 'static'], {
-    cwd: ROOT, env, detached: true, stdio: 'ignore',
+    cwd: ROOT, env, detached: true, stdio: serverOut(),
   }).unref();
 
   for (let i = 0; i < 100; i += 1) {

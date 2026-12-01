@@ -119,6 +119,8 @@ type User struct {
 	GetListIDs         []int                       `db:"-" json:"-"`
 	ManageListIDs      []int                       `db:"-" json:"-"`
 	HasPassword        bool                        `db:"-" json:"-"`
+
+	brandScope *brandScope `db:"-"` // fork: fork_brand.go
 }
 
 type ListPermission struct {
@@ -176,6 +178,9 @@ func (u *User) HasListPerm(types PermType, listIDs ...int) error {
 	if types == 0 {
 		return ErrPermDenied
 	}
+	if !u.brandAllows(listIDs...) { // fork
+		return ErrPermDenied
+	}
 
 	if types&PermTypeGet != 0 {
 		permAll = PermListGetAll
@@ -220,6 +225,9 @@ func (u *User) hasListPerm(perm string, listID int) bool {
 // permission (or the user is a super admin), then the bool is set to true and
 // the list is nil as all lists are permitted.
 func (u *User) GetPermittedLists(types PermType) (bool, []int) {
+	if u.brandScope != nil { // fork
+		return u.scopedPermittedLists(types)
+	}
 	if types == 0 {
 		return false, nil
 	}
@@ -269,6 +277,9 @@ func (u *User) GetPermittedLists(types PermType) (bool, []int) {
 
 // FilterListsByPerm returns list IDs filtered by either of the given perms.
 func (u *User) FilterListsByPerm(types PermType, listIDs []int) []int {
+	if u.brandScope != nil { // fork
+		return u.scopedFilterListsByPerm(types, listIDs)
+	}
 	if types == 0 {
 		return nil
 	}
@@ -317,6 +328,9 @@ func (u *User) FilterListsByPerm(types PermType, listIDs []int) []int {
 // permitted list IDs if any. This is useful for endpoints which accept a few IDs
 // or the lack of which implies "all".
 func (u *User) GetPermittedListIDs(types PermType, listIDs []int) []int {
+	if u.brandScope != nil { // fork
+		return u.scopedPermittedListIDs(types, listIDs)
+	}
 	if len(listIDs) > 0 {
 		if ids := u.FilterListsByPerm(types, listIDs); len(ids) > 0 {
 			return ids

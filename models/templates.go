@@ -40,6 +40,7 @@ type Template struct {
 	Body       string      `db:"body" json:"body,omitempty"`
 	BodySource null.String `db:"body_source" json:"body_source,omitempty"`
 	IsDefault  bool        `db:"is_default" json:"is_default"`
+	BrandID    null.Int    `db:"brand_id" json:"brand_id"` // fork: null = shared by all brands
 
 	// Only relevant to tx (transactional) templates.
 	SubjectTpl  *tplRenderer `json:"-"`

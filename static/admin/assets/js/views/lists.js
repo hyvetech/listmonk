@@ -19,6 +19,7 @@ function component(list = null) {
     status: 'active',
     tags: [],
     description: '',
+    brand_id: 0, // fork: 0 = the brand selected in the switcher.
   });
   const makeFormFromList = (list) => ({
     ...makeForm(),
@@ -104,6 +105,7 @@ function component(list = null) {
         status: this.form.status,
         tags: this.form.tags,
         description: this.form.description || '',
+        brand_id: this.form.brand_id || 0, // fork: ignored on update.
       };
     },
   };

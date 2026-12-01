@@ -97,6 +97,7 @@
             &nbsp;&nbsp;
             <a href="{{ MessageURL }}" style="color: #888;">{{ L.T "email.viewInBrowser" }}</a>
         </p>
+        {{ with BrandFooter }}<p style="line-height: 18px;">{{ . }}</p>{{ end }}
     </div>
     <div class="gutter" style="padding: 30px;">&nbsp;{{ TrackView }}</div>
 </body>

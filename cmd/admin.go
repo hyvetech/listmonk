@@ -14,6 +14,7 @@ import (
 
 type serverConfig struct {
 	RootURL            string   `json:"root_url"`
+	AdminURL           string   `json:"admin_url"` // fork
 	FromEmail          string   `json:"from_email"`
 	FromEmails         []string `json:"from_emails"`
 	PublicSubscription struct {
@@ -42,6 +43,7 @@ type serverConfig struct {
 func (a *App) makeServerConfig() (serverConfig, error) {
 	out := serverConfig{
 		RootURL:       a.urlCfg.RootURL,
+		AdminURL:      a.urlCfg.AdminURL, // fork
 		FromEmail:     a.cfg.FromEmail,
 		FromEmails:    a.cfg.FromEmails,
 		Lang:          a.cfg.Lang,
@@ -131,7 +133,7 @@ func (a *App) GetServerConfig(c *echo.Context) error {
 // GetDashboardCharts returns chart data points to render ont he dashboard.
 func (a *App) GetDashboardCharts(c *echo.Context) error {
 	// Get the chart data from the DB.
-	out, err := a.core.GetDashboardCharts()
+	out, err := a.dashboardCharts(c) // fork: brand scope
 	if err != nil {
 		return err
 	}
@@ -142,7 +144,7 @@ func (a *App) GetDashboardCharts(c *echo.Context) error {
 // GetDashboardCounts returns stats counts to show on the dashboard.
 func (a *App) GetDashboardCounts(c *echo.Context) error {
 	// Get the chart data from the DB.
-	out, err := a.core.GetDashboardCounts()
+	out, err := a.dashboardCounts(c) // fork: brand scope
 	if err != nil {
 		return err
 	}

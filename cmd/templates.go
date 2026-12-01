@@ -64,6 +64,7 @@ func (a *App) ViewTemplates(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
+	out = a.scopeTemplates(c, out) // fork
 
 	data := templatesView{
 		adminView: newAdminView(c, a.i18n.T("globals.terms.templates"), "", "campaigns.templates"),
@@ -127,6 +128,7 @@ func (a *App) GetTemplates(c *echo.Context) error {
 	if err != nil {
 		return err
 	}
+	out = a.scopeTemplates(c, out) // fork
 
 	return c.JSON(http.StatusOK, okResp{out})
 }
@@ -207,6 +209,9 @@ func (a *App) CreateTemplate(c *echo.Context) error {
 	// Create the template the in the DB.
 	out, err := a.core.CreateTemplate(o.Name, o.Type, o.Subject, []byte(o.Body), o.BodySource)
 	if err != nil {
+		return err
+	}
+	if out.BrandID, err = a.setNewTemplateBrand(c, out.ID); err != nil { // fork
 		return err
 	}
 

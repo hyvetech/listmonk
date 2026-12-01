@@ -1,0 +1,215 @@
+{{ define "admin-rule" -}}
+{{ template "admin-header" . }}
+{{- $d := .Data -}}
+{{- $r := $d.Rule -}}
+{{- $isNew := eq $r.ID 0 -}}
+{{ template "breadcrumbs" dict "Root" . "Current" (or $r.Name (.L.T "rules.new")) "Parents" (list (dict "Label" (.L.T "automation.title") "URL" (URI "/admin/automations") "CanLink" true) (dict "Label" (.L.T "rules.rules") "URL" (URI "/admin/automations/rules") "CanLink" true)) }}
+{{- $canManage := $d.Can "automations:manage" -}}
+{{- $canSubs := $d.Can "subscribers:get" "subscribers:get_all" -}}
+{{- $L := .L -}}
+
+<script>
+	window._rule = {{ ToJSON $r }};
+</script>
+
+<section class="rule" x-data="ruleView(window._rule, { canManage: {{ $canManage }}, individualTracking: {{ .ConfigJS.Privacy.IndividualTracking }}, canSubs: {{ $canSubs }} })">
+	<header class="row page-header">
+		<div class="col-6 hstack gap-3">
+			<h1 class="page-title" x-text="rule.id ? rule.name : t('rules.new')">{{ if $isNew }}{{ $L.T "rules.new" }}{{ else }}{{ $r.Name }}{{ end }}</h1>
+			<template x-if="rule.id">
+				<span class="badge" data-testid="rule-status" x-text="t(rule.enabled ? 'rules.enabled' : 'rules.disabled')"></span>
+			</template>
+		</div>
+		{{- if and $canManage (not $isNew) }}
+		<div class="col-6 hstack justify-end buttons">
+			<button type="button" class="outline" data-variant="danger" @click="onDelete" data-testid="btn-delete-rule">{{ Icon "trash-2" }}</button>
+		</div>
+		{{- end }}
+	</header>
+
+	{{- if not .ConfigJS.Privacy.IndividualTracking }}
+	<template x-if="form.trigger_type === 'link_clicked' || form.trigger_type === 'email_opened'">
+		<div role="alert" data-variant="warning" class="mb-4" data-testid="rule-tracking-off">{{ $L.T "automation.trackingOff" }}</div>
+	</template>
+	{{- end }}
+
+	<div class="row gap-4">
+		<form class="col-6 vstack gap-4" @submit.prevent="onSave" data-testid="rule-form">
+			<fieldset class="card" :disabled="!canManage">
+				<legend>{{ $L.T "globals.terms.settings" }}</legend>
+				<label data-field>{{ $L.T "globals.fields.name" }}
+					<input x-model="form.name" maxlength="200" required data-testid="rule-name" />
+				</label>
+				<label><input type="checkbox" x-model="form.enabled" data-testid="rule-enabled" /> {{ $L.T "rules.enabledHelp" }}</label>
+				<label data-field>{{ $L.T "rules.maxRuns" }}
+					<input type="number" min="0" max="1000" x-model.number="form.max_runs_per_subscriber" class="small-input" data-testid="rule-max-runs" />
+					<small data-hint>{{ $L.Ts "rules.maxRunsHelp" "num" (printf "%d" $d.HourCap) }}</small>
+				</label>
+			</fieldset>
+
+			<fieldset class="card" :disabled="!canManage" data-testid="rule-trigger">
+				<legend>{{ $L.T "rules.trigger" }}</legend>
+				<template x-if="rule.origin === 'link'">
+					<p class="text-muted" data-testid="rule-link-note">{{ $L.T "rules.linkRuleNote" }}</p>
+				</template>
+				<label data-field>{{ $L.T "rules.event" }}
+					<select x-model="form.trigger_type" :disabled="rule.origin === 'link'" data-testid="rule-trigger-type">
+						{{- range $d.Types }}
+							<option value="{{ . }}">{{ $L.T (printf "rules.event.%s" .) }}</option>
+						{{- end }}
+					</select>
+				</label>
+				<template x-if="form.trigger_type === 'email_opened'">
+					<small data-hint>{{ $L.T "conditions.opensUnreliable" }}</small>
+				</template>
+
+				<template x-if="takes('trigger_list_id')">
+					<label data-field>{{ $L.Tc "globals.terms.list" 1 }}
+						<select x-model.number="form.trigger_list_id" data-testid="rule-trigger-list">
+							<option value="0">{{ $L.T "conditions.anyList" }}</option>
+							<template x-for="l in cb.lists" :key="l.id"><option :value="l.id" x-text="l.name" :selected="l.id === form.trigger_list_id"></option></template>
+						</select>
+					</label>
+				</template>
+				<template x-if="takes('trigger_tag_id')">
+					<label data-field>{{ $L.T "tags.tag" }}
+						<select x-model.number="form.trigger_tag_id" data-testid="rule-trigger-tag">
+							<option value="0">{{ $L.T "rules.anyTag" }}</option>
+							<template x-for="t in cb.tags" :key="t.id"><option :value="t.id" x-text="t.name" :selected="t.id === form.trigger_tag_id"></option></template>
+						</select>
+					</label>
+				</template>
+				<template x-if="takes('trigger_sequence_id')">
+					<label data-field>{{ $L.T "sequences.sequence" }}
+						<select x-model.number="form.trigger_sequence_id" @change="onSequence" data-testid="rule-trigger-sequence">
+							<option value="0">{{ $L.T "rules.anySequence" }}</option>
+							<template x-for="q in cb.sequences" :key="q.id"><option :value="q.id" x-text="q.name" :selected="q.id === form.trigger_sequence_id"></option></template>
+						</select>
+					</label>
+				</template>
+				<template x-if="takes('trigger_step_id') && form.trigger_sequence_id">
+					<label data-field>{{ $L.T "sequences.step" }}
+						<select x-model.number="form.trigger_step_id" data-testid="rule-trigger-step">
+							<option value="0">{{ $L.T "rules.anyStep" }}</option>
+							<template x-for="st in steps" :key="st.id"><option :value="st.id" x-text="`${st.position}. ${st.subject}`" :selected="st.id === form.trigger_step_id"></option></template>
+						</select>
+					</label>
+				</template>
+				<template x-if="takes('trigger_campaign_id')">
+					<label data-field>{{ $L.T "rules.campaignOrStep" }}
+						<select x-model.number="form.trigger_campaign_id" :disabled="rule.origin === 'link'" data-testid="rule-trigger-campaign">
+							<option value="0">{{ $L.T "conditions.anyCampaign" }}</option>
+							<template x-for="c in cb.campaigns" :key="c.id"><option :value="c.id" x-text="c.name" :selected="c.id === form.trigger_campaign_id"></option></template>
+						</select>
+					</label>
+				</template>
+				<template x-if="takes('trigger_url')">
+					<label data-field>{{ $L.T "rules.url" }}
+						<input type="url" x-model="form.trigger_url" maxlength="2000" :disabled="rule.origin === 'link' || !form.trigger_campaign_id" placeholder="https://" data-testid="rule-trigger-url" />
+						<small data-hint>{{ $L.T "rules.urlHelp" }}</small>
+					</label>
+				</template>
+			</fieldset>
+
+			<fieldset class="card vstack gap-2" :disabled="!canManage" data-testid="rule-conditions">
+				<legend>{{ $L.T "rules.conditions" }}</legend>
+				<label><input type="checkbox" x-model="useCond" data-testid="rule-use-conditions" /> {{ $L.T "rules.conditionsUse" }}</label>
+				<template x-if="useCond">
+					<div>{{ template "condition-builder" dict "Root" $ }}</div>
+				</template>
+			</fieldset>
+
+			<fieldset class="card vstack gap-2" :disabled="!canManage" data-testid="rule-actions">
+				<legend>{{ $L.T "rules.actions" }}</legend>
+				{{ template "actions-editor" dict "Root" $ }}
+			</fieldset>
+
+			{{- if $canManage }}
+			<div class="hstack justify-end">
+				<button type="submit" data-variant="primary" :disabled="isLoading('rules')" data-testid="btn-save-rule">{{ Icon "save" }} {{ $L.T "globals.buttons.save" }}</button>
+			</div>
+			{{- end }}
+		</form>
+
+		<div class="col-6 vstack gap-4">
+			{{- if and (not $isNew) $canSubs }}
+			<fieldset class="card vstack gap-3" data-testid="rule-test">
+				<legend>{{ $L.T "rules.test" }}</legend>
+				<small data-hint>{{ $L.T "rules.testHelp" }}</small>
+				<form class="hstack gap-2" @submit.prevent="onTest">
+					<input type="email" x-model="testEmail" required placeholder="{{ $L.T "globals.fields.email" }}" aria-label="{{ $L.T "globals.fields.email" }}" data-testid="rule-test-email" />
+					<button type="submit" class="outline" :disabled="isLoading('rules')" data-testid="btn-rule-test">{{ $L.T "rules.testRun" }}</button>
+				</form>
+				<template x-if="test">
+					<div data-testid="rule-test-result">
+						<template x-if="!test.found">
+							<p data-testid="rule-test-notfound">{{ $L.T "rules.testNotFound" }}</p>
+						</template>
+						<template x-if="test.found">
+							<div class="vstack gap-2">
+								<p :data-variant="test.fires ? 'success' : 'danger'" role="status" data-testid="rule-test-verdict">
+									<strong x-text="t(test.fires ? 'rules.testFires' : 'rules.testWouldNot')"></strong>
+								</p>
+								<ul class="check-list">
+									<li x-text="mark(test.enabled) + ' ' + t(test.enabled ? 'rules.testEnabled' : 'rules.testDisabled')"></li>
+									<li x-text="lastEventText()"></li>
+									<li x-text="mark(!test.max_runs || test.runs < test.max_runs) + ' ' + ts('rules.testRuns', { num: test.runs, max: test.max_runs || '∞' })"></li>
+									<li x-text="mark(test.hour_actions + test.actions <= test.hour_cap) + ' ' + ts('rules.testCap', { num: test.hour_actions, actions: test.actions, max: test.hour_cap })"></li>
+								</ul>
+								<template x-if="test.conditions">
+									<div>
+										<strong>{{ $L.T "rules.conditions" }}</strong>
+										<ul class="check-list" data-testid="rule-test-conditions">
+											<template x-for="row in condRows(test.conditions)" :key="row.key">
+												<li :style="`padding-left: ${row.depth * 1.25}rem`" x-text="mark(row.matches) + ' ' + row.label"></li>
+											</template>
+										</ul>
+									</div>
+								</template>
+							</div>
+						</template>
+					</div>
+				</template>
+			</fieldset>
+
+			<fieldset class="card has-table" data-testid="rule-runs">
+				<legend>{{ $L.T "rules.recentRuns" }} <span x-text="`(${runsTotal})`"></span></legend>
+				<div class="table-wrapper">
+					<table>
+						<thead>
+							<tr>
+								<th>{{ $L.T "globals.fields.email" }}</th>
+								<th>{{ $L.T "globals.fields.status" }}</th>
+								<th>{{ $L.T "globals.fields.createdAt" }}</th>
+							</tr>
+						</thead>
+						<tbody>
+							<template x-for="r in runs" :key="r.id">
+								<tr data-testid="rule-run">
+									<td><a :href="`/admin/subscribers/${r.subscriber_id}`" x-text="r.email"></a></td>
+									<td>
+										<span x-text="t(`rules.runStatus.${r.status}`)"></span>
+										<template x-if="r.error"><small class="text-muted d-block" x-text="r.error"></small></template>
+									</td>
+									<td x-text="niceDate(r.created_at)"></td>
+								</tr>
+							</template>
+							<template x-if="!runs.length">
+								<tr><td colspan="3" class="text-muted">{{ $L.T "rules.noRuns" }}</td></tr>
+							</template>
+						</tbody>
+					</table>
+				</div>
+				<template x-if="runs.length < runsTotal">
+					<button type="button" class="small outline mt-2" @click="loadRuns(true)" data-testid="btn-more-runs">{{ $L.T "rules.moreRuns" }}</button>
+				</template>
+			</fieldset>
+			{{- end }}
+		</div>
+	</div>
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/rule.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

@@ -1,0 +1,41 @@
+{{ define "admin-automations" -}}
+{{ template "admin-header" . }}
+{{- $d := .Data -}}
+
+<section class="automations">
+	<header class="row page-header">
+		<div class="col-12">
+			<h1 class="page-title">{{ .L.T "automation.title" }}</h1>
+		</div>
+	</header>
+
+	{{- if $d.TrackingOff }}
+		<div role="alert" data-variant="warning" class="mb-4" data-testid="automation-tracking-off">{{ .L.T "automation.trackingOff" }}</div>
+	{{- end }}
+	{{- if not $d.Enabled }}
+		<div role="alert" data-variant="warning" class="mb-4" data-testid="automation-off">{{ .L.T "automation.off" }}</div>
+	{{- else if not $d.Running }}
+		<div role="alert" data-variant="danger" class="mb-4" data-testid="automation-failed">{{ .L.T "automation.failed" }}</div>
+	{{- else if $d.Stale }}
+		<div role="alert" data-variant="danger" class="mb-4" data-testid="automation-stale">{{ .L.T "automation.stale" }}</div>
+	{{- end }}
+
+	<div class="card page-content">
+		<dl data-testid="automation-status">
+			<dt>{{ .L.T "automation.collector" }}</dt>
+			<dd>
+				{{- if not $d.Running }}{{ .L.T "automation.stopped" }}
+				{{- else if not $d.LastRun.IsZero }}{{ .L.T "automation.lastRun" }} {{ NiceDate $d.LastRun true }}{{ end -}}
+			</dd>
+		</dl>
+		<ul class="automation-links" data-testid="automation-links">
+			<li><a href="{{ URI "/admin/automations/sequences" }}">{{ .L.T "sequences.sequences" }}</a></li>
+			<li><a href="{{ URI "/admin/automations/rules" }}">{{ .L.T "rules.rules" }}</a></li>
+			<li><a href="{{ URI "/admin/automations/funnel" }}">{{ .L.T "funnel.report" }}</a></li>
+			<li><a href="{{ URI "/admin/automations/funnel-map" }}">{{ .L.T "funnel.map" }}</a></li>
+		</ul>
+	</div>
+</section>
+
+{{ template "admin-footer" . -}}
+{{ end }}

@@ -69,6 +69,11 @@ func (a *App) SendTxMessage(c *echo.Context) error {
 	} else {
 		m = r
 	}
+	if r, err := a.checkTxBrand(c, m); err != nil { // fork: brand scope
+		return err
+	} else {
+		m = r
+	}
 
 	// Get the cached tx template.
 	tpl, err := a.manager.GetTpl(m.TemplateID)

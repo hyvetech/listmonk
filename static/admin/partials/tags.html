@@ -1,0 +1,76 @@
+{{- /* fork: a subscriber's tags on the subscriber page. Chips for the
+	tags in the selected brand (every brand's in "All brands"); with
+	subscribers:manage, a picker to add the brand's tags and a remove button
+	on each chip. Loaded through the API. */ -}}
+{{ define "subscriber-tags" }}
+{{- $root := .Root -}}
+<div class="subscriber-tags hstack gap-2" x-data="subscriberTags({ subID: {{ .SubID }}, canManage: {{ .CanManage }} })" data-testid="subscriber-tags">
+	{{ Icon "tag" }}
+	<template x-for="t in tags" :key="t.id">
+		<span class="badge tag-chip" data-testid="tag-chip" :style="t.color ? `--tag-color: ${t.color}` : ''">
+			<span x-text="t.name"></span>
+			<template x-if="canManage">
+				<button type="button" class="ghost icon tag-remove" :aria-label="`{{ $root.L.T "globals.buttons.delete" }} ${t.name}`" data-testid="btn-remove-tag" @click.prevent="onRemove(t)">{{ Icon "x" }}</button>
+			</template>
+		</span>
+	</template>
+	<template x-if="loaded && !tags.length"><span class="text-light text-small">{{ $root.L.T "tags.none" }}</span></template>
+	<template x-if="canManage && addable.length">
+		<select class="small tag-add" aria-label="{{ $root.L.T "tags.add" }}" data-testid="tag-add" @change="onAdd($event)">
+			<option value="">{{ $root.L.T "tags.add" }}…</option>
+			<template x-for="t in addable" :key="t.id"><option :value="t.id" x-text="tagLabel(t, all)"></option></template>
+		</select>
+	</template>
+</div>
+<script type="module" src="{{ URI "/admin/static/js/views/tags.js" }}?v={{ $root.AssetVersion }}" defer></script>
+{{ end }}
+
+{{- /* fork: the tag filter on the subscribers page. Picking a tag reloads
+	the page with tag_id set (other filters kept); a badge clears it. */ -}}
+{{ define "subscriber-tag-filter" }}
+<span class="hstack gap-2" x-data="subscriberTagFilter" data-testid="tag-filter">
+	<template x-for="t in active" :key="t.id">
+		<span class="badge tag-chip" :style="t.color ? `--tag-color: ${t.color}` : ''" data-testid="tag-filter-badge">
+			{{ Icon "tag" }} <span x-text="t.name"></span>
+			<a :href="urlWithout(t.id)" class="unstyled" aria-label="{{ .L.T "globals.buttons.clear" }}">{{ Icon "x" }}</a>
+		</span>
+	</template>
+	<template x-if="choices.length">
+		<select class="small" aria-label="{{ .L.T "tags.filter" }}" data-testid="tag-filter-select" @change="onPick($event)">
+			<option value="">{{ .L.T "tags.filter" }}…</option>
+			<template x-for="t in choices" :key="t.id"><option :value="t.id" x-text="tagLabel(t, all)"></option></template>
+		</select>
+	</template>
+</span>
+<script type="module" src="{{ URI "/admin/static/js/views/tags.js" }}?v={{ .AssetVersion }}" defer></script>
+{{ end }}
+
+{{- /* fork: "Manage tags" in the subscribers bulk-actions menu. */ -}}
+{{ define "subscriber-tags-bulk-item" }}
+<button type="button" role="menuitem" class="ghost" data-testid="btn-manage-tags" @click.prevent="onOpenManageTags(allSelected, selected)">{{ Icon "tag" }} {{ .L.T "tags.manage" }}</button>
+{{ end }}
+
+{{- /* fork: the bulk "Manage tags" dialog (inside subscribersView). */ -}}
+{{ define "subscriber-tags-bulk-dialog" }}
+<dialog x-ref="tagDialog">
+	<form @submit.prevent="onSubmitManageTags" data-testid="bulk-tags-form">
+		<div class="dialog-card content">
+			<header class="dialog-head"><h4 class="dialog-title">{{ .L.T "tags.manage" }}</h4></header>
+			<section class="dialog-body vstack gap-4">
+				<div class="hstack gap-4">
+					<label><input type="radio" value="add" x-model="bulkTags.action" /> {{ .L.T "globals.buttons.add" }}</label>
+					<label><input type="radio" value="remove" x-model="bulkTags.action" /> {{ .L.T "globals.buttons.remove" }}</label>
+				</div>
+				<select multiple x-model.number="bulkTags.tagIDs" aria-label="{{ .L.T "tags.tags" }}" data-testid="bulk-tags-select">
+					<template x-for="t in bulkTags.all" :key="t.id"><option :value="t.id" x-text="bulkTagLabel(t)"></option></template>
+				</select>
+				<template x-if="bulkTags.loaded && !bulkTags.all.length"><small data-hint>{{ .L.T "tags.noneInBrand" }}</small></template>
+			</section>
+			<footer class="dialog-foot hstack gap-3 justify-end">
+				<button type="button" class="outline" @click="$refs.tagDialog.close()">{{ .L.T "globals.buttons.close" }}</button>
+				<button type="submit" data-variant="primary" :disabled="bulkTags.tagIDs.length === 0 || isLoading('subscribers')" data-testid="btn-save-bulk-tags">{{ .L.T "globals.buttons.save" }}</button>
+			</footer>
+		</div>
+	</form>
+</dialog>
+{{ end }}

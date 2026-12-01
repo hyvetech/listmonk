@@ -35,6 +35,9 @@ var (
 		"links":            {},
 		"link_clicks":      {},
 		"bounces":          {},
+		"subscriber_tags":  {}, // fork: tag filter
+		"tags":             {}, // fork
+		"campaign_brands":  {}, // fork: condition filter
 	}
 )
 
@@ -785,7 +788,9 @@ func (c *Core) sendOptinConfirmation(sub models.Subscriber, listIDs []int, publi
 	if public {
 		var pending []int
 		for _, l := range sub.ParsedLists() {
-			if l.Optin == models.ListOptinDouble && l.SubscriptionStatus == models.SubscriptionStatusUnconfirmed {
+			// fork: with list IDs (brand hosts), only those lists.
+			if l.Optin == models.ListOptinDouble && l.SubscriptionStatus == models.SubscriptionStatusUnconfirmed &&
+				(len(listIDs) == 0 || slices.Contains(listIDs, l.ID)) {
 				pending = append(pending, l.ID)
 			}
 		}

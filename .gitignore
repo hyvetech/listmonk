@@ -10,3 +10,10 @@ node_modules
 listmonk
 dist/*
 uploads/
+
+CLAUDE.md
+.DS_Store
+_releases/
+deploy.env
+tests/listmonk-server.log
+tests/run.log

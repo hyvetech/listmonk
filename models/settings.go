@@ -15,6 +15,7 @@ type OIDCRoleMapping struct {
 type Settings struct {
 	AppSiteName                   string   `json:"app.site_name"`
 	AppRootURL                    string   `json:"app.root_url"`
+	AppAdminURL                   string   `json:"app.admin_url"` // fork
 	AppLogoURL                    string   `json:"app.logo_url"`
 	AppFaviconURL                 string   `json:"app.favicon_url"`
 	AppFromEmail                  []string `json:"app.from_email"`

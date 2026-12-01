@@ -1,0 +1,291 @@
+{{ define "admin-sequence" -}}
+{{ template "admin-header" . }}
+{{- $d := .Data -}}
+{{- $q := $d.Sequence -}}
+{{ template "breadcrumbs" dict "Root" . "Current" $q.Name "Parents" (list (dict "Label" (.L.T "automation.title") "URL" (URI "/admin/automations") "CanLink" true) (dict "Label" (.L.T "sequences.sequences") "URL" (URI "/admin/automations/sequences") "CanLink" true)) }}
+{{- $canManage := $d.Can "automations:manage" -}}
+{{- $canTest := $d.Can "campaigns:manage" "campaigns:manage_all" -}}
+{{- $L := .L -}}
+
+<script>
+	window._sequence = {{ ToJSON $q }};
+</script>
+
+<section class="sequence" x-data="sequenceView(window._sequence, { canManage: {{ $canManage }}, individualTracking: {{ .ConfigJS.Privacy.IndividualTracking }}, testEmail: $el.dataset.testEmail })" data-test-email="{{ $d.Profile.Email.String }}">
+	<header class="row page-header">
+		<div class="col-6 hstack gap-3">
+			<h1 class="page-title" x-text="seq.name">{{ $q.Name }}</h1>
+			<span class="badge enum" :class="`seq-status-${seq.status}`" data-testid="seq-status" x-text="statusLabel(seq.status)"></span>
+		</div>
+		<div class="col-6 hstack justify-end buttons">
+			<a :href="`/admin/automations/sequences/${seq.id}/report`" class="button outline" data-testid="btn-report">{{ Icon "bar-chart-2" }} {{ $L.T "sequences.report" }}</a>
+		{{- if $canManage }}
+			<template x-if="seq.status === 'draft' || seq.status === 'paused'">
+				<button type="button" data-variant="primary" @click="onStatus('active')" :disabled="isLoading('sequences')" data-testid="btn-activate">{{ Icon "send" }} <span x-text="t(seq.status === 'paused' ? 'sequences.resume' : 'sequences.activate')"></span></button>
+			</template>
+			<template x-if="seq.status === 'active'">
+				<button type="button" class="outline" @click="onStatus('paused')" data-testid="btn-pause">{{ Icon "pause" }} {{ $L.T "sequences.pause" }}</button>
+			</template>
+			<template x-if="seq.status !== 'archived'">
+				<button type="button" class="outline" @click="onStatus('archived')" data-testid="btn-archive">{{ Icon "archive" }} {{ $L.T "sequences.archive" }}</button>
+			</template>
+			<template x-if="seq.status === 'archived'">
+				<button type="button" class="outline" @click="onStatus('paused')" data-testid="btn-restore">{{ Icon "refresh-cw" }} {{ $L.T "sequences.restore" }}</button>
+			</template>
+			<button type="button" class="outline" data-variant="danger" @click="onDelete" data-testid="btn-delete-sequence">{{ Icon "trash-2" }}</button>
+		{{- end }}
+		</div>
+	</header>
+
+	{{- if not .ConfigJS.Privacy.IndividualTracking }}
+		<div role="alert" data-variant="warning" class="mb-4" data-testid="seq-tracking-off">{{ $L.T "automation.trackingOff" }}</div>
+	{{- end }}
+
+	<template x-if="problems.length">
+		<div role="alert" data-variant="danger" class="mb-4" data-testid="seq-problems">
+			<p>{{ $L.T "sequences.errNotReady" }}</p>
+			<ul>
+				<template x-for="p in problems" :key="`${p.step_id}-${p.field}-${p.reason}`">
+					<li x-text="problemText(p)"></li>
+				</template>
+			</ul>
+		</div>
+	</template>
+
+	<div class="row gap-4">
+		{{- /* Settings */}}
+		<form class="col-6 vstack gap-4" @submit.prevent="onSave" data-testid="seq-settings">
+			<fieldset class="card" :disabled="readOnly">
+				<legend>{{ $L.T "globals.terms.settings" }}</legend>
+				<label data-field>{{ $L.T "globals.fields.name" }}
+					<input x-model="form.name" maxlength="200" required data-testid="seq-name" />
+				</label>
+				<label data-field>{{ $L.T "globals.fields.description" }}
+					<textarea x-model="form.description" maxlength="2000" rows="2"></textarea>
+				</label>
+				<label data-field>{{ $L.Tc "globals.terms.list" 1 }}
+					<select x-model.number="form.list_id" :disabled="seq.stats.enrolled > 0" data-testid="seq-list">
+						<template x-for="l in lists" :key="l.id"><option :value="l.id" x-text="l.name" :selected="l.id === form.list_id"></option></template>
+					</select>
+					<small data-hint>{{ $L.T "sequences.listHelp" }}</small>
+				</label>
+				{{ template "sequence-trigger-fields" . }}
+				<label><input type="checkbox" x-model="form.allow_reentry" /> {{ $L.T "sequences.allowReentry" }}</label>
+				<label data-field>{{ $L.T "sequences.onResubscribe" }}
+					<select x-model="form.on_resubscribe">
+						<option value="ignore">{{ $L.T "sequences.resubscribe.ignore" }}</option>
+						<option value="restart">{{ $L.T "sequences.resubscribe.restart" }}</option>
+					</select>
+				</label>
+			</fieldset>
+
+			<fieldset class="card" :disabled="readOnly">
+				<legend>{{ $L.T "sequences.sendWindow" }}</legend>
+				<label><input type="checkbox" x-model="useWindow" data-testid="seq-use-window" /> {{ $L.T "sequences.onlySendBetween" }}</label>
+				<template x-if="useWindow">
+					<div class="hstack gap-2">
+						<input type="time" x-model="form.send_window_start" aria-label="{{ $L.T "sequences.windowStart" }}" data-testid="seq-window-start" />
+						<span>–</span>
+						<input type="time" x-model="form.send_window_end" aria-label="{{ $L.T "sequences.windowEnd" }}" data-testid="seq-window-end" />
+					</div>
+				</template>
+				<label data-field>{{ $L.T "sequences.timezone" }}
+					<input x-model="form.timezone" list="seq-timezones" maxlength="64" data-testid="seq-timezone" />
+					<datalist id="seq-timezones"><template x-for="z in timezones" :key="z"><option :value="z"></option></template></datalist>
+				</label>
+				<label><input type="checkbox" x-model="form.skip_weekends" /> {{ $L.T "sequences.skipWeekends" }}</label>
+			</fieldset>
+
+			{{- range (list "entry" "exit" "goal") }}
+			<fieldset class="card" :disabled="readOnly" data-testid="seq-{{ . }}">
+				<legend>{{ $L.T (printf "sequences.cond.%s" .) }}</legend>
+				<label><input type="checkbox" x-model="use.{{ . }}" data-testid="seq-use-{{ . }}" /> {{ $L.T (printf "sequences.cond.%sUse" .) }}</label>
+				<small data-hint>{{ $L.T (printf "sequences.cond.%sHelp" .) }}</small>
+				<template x-if="use.{{ . }}">
+					<div>
+						<template x-for="cb in [cbs.{{ . }}]" :key="'{{ . }}'">
+							<div>{{ template "condition-builder" dict "Root" $ }}</div>
+						</template>
+					</div>
+				</template>
+				{{- if eq . "goal" }}
+					<label><input type="checkbox" x-model="form.stop_on_goal" /> {{ $L.T "sequences.stopOnGoal" }}</label>
+				{{- end }}
+			</fieldset>
+			{{- end }}
+
+			{{- if $canManage }}
+			<div class="hstack justify-end" x-show="!readOnly">
+				<button type="submit" data-variant="primary" :disabled="isLoading('sequences')" data-testid="btn-save-sequence">{{ Icon "save" }} {{ $L.T "globals.buttons.saveChanges" }}</button>
+			</div>
+			{{- end }}
+		</form>
+
+		{{- /* Steps */}}
+		<div class="col-6 vstack gap-3" data-testid="seq-steps">
+			<h2 class="text-large">{{ $L.T "sequences.steps" }}</h2>
+			<template x-if="!seq.steps || !seq.steps.length">
+				<p class="text-light">{{ $L.T "sequences.noSteps" }}</p>
+			</template>
+
+			<template x-for="(st, i) in (seq.steps || [])" :key="st.id">
+				<div class="vstack gap-2">
+					{{- if $canManage }}
+					<div class="step-insert" x-show="!readOnly"><button type="button" class="small ghost" @click="onNewStep(i + 1)" :data-testid="`btn-insert-step-${i + 1}`">{{ Icon "plus" }} {{ $L.T "sequences.addStepHere" }}</button></div>
+					{{- end }}
+					<article class="card step-card" :class="`step-${st.status}`" data-testid="step-card">
+						<div class="hstack gap-2 justify-between">
+							<div class="vstack gap-1">
+								<small class="text-light" x-text="delayText(st)" data-testid="step-delay"></small>
+								<strong x-text="st.subject || t('sequences.noSubject')" data-testid="step-subject"></strong>
+								<div class="hstack gap-1">
+									<template x-if="st.status !== 'active'"><span class="badge small" x-text="statusLabel(st.status)"></span></template>
+									<template x-if="st.send_conditions"><span class="badge small outline" data-testid="step-has-conditions">{{ $L.T "sequences.hasConditions" }}</span></template>
+									<template x-if="st.on_send_actions && st.on_send_actions.length"><span class="badge small outline" data-testid="step-has-actions" x-text="ts('sequences.numActions', { num: st.on_send_actions.length })"></span></template>
+									<template x-if="!st.has_body"><span class="badge small" data-variant="danger">{{ $L.T "sequences.noContent" }}</span></template>
+									<span class="badge small outline" x-text="ts('sequences.numSent', { num: st.sent })"></span>
+								</div>
+							</div>
+							<div class="hstack gap-1 buttons">
+								<a :href="`{{ URI "/admin/campaigns" }}/${st.campaign_id}#tab=content`" class="button small outline" data-testid="btn-edit-content">{{ Icon "file-text" }} {{ $L.T "sequences.editContent" }}</a>
+								<a :href="`{{ URI "/api/campaigns" }}/${st.campaign_id}/preview`" target="_blank" rel="noopener" class="button small ghost icon" aria-label="{{ $L.T "globals.buttons.preview" }}">{{ Icon "eye" }}</a>
+								{{- if $canTest }}
+								<template x-if="st.has_body">
+									<button type="button" class="small ghost icon" @click="onTestOpen(st)" aria-label="{{ $L.T "campaigns.sendTest" }}" title="{{ $L.T "campaigns.sendTest" }}" data-testid="btn-step-test">{{ Icon "send" }}</button>
+								</template>
+								{{- end }}
+								{{- if $canManage }}
+								<template x-if="!readOnly && st.status !== 'archived'">
+									<span class="hstack gap-1">
+										<button type="button" class="small ghost icon" @click="onEditStep(st)" aria-label="{{ $L.T "globals.buttons.edit" }}" data-testid="btn-edit-step">{{ Icon "settings" }}</button>
+										<button type="button" class="small ghost icon" @click="onMove(st, -1)" :disabled="!neighbour(st, -1)" aria-label="{{ $L.T "sequences.moveUp" }}" data-testid="btn-step-up">{{ Icon "arrow-up" }}</button>
+										<button type="button" class="small ghost icon" @click="onMove(st, 1)" :disabled="!neighbour(st, 1)" aria-label="{{ $L.T "sequences.moveDown" }}" data-testid="btn-step-down">{{ Icon "arrow-down" }}</button>
+										<button type="button" class="small ghost icon" data-variant="danger" @click="onDeleteStep(st)" aria-label="{{ $L.T "globals.buttons.delete" }}" data-testid="btn-delete-step">{{ Icon "trash-2" }}</button>
+									</span>
+								</template>
+								{{- end }}
+							</div>
+						</div>
+					</article>
+				</div>
+			</template>
+
+			{{- if $canManage }}
+			<div x-show="!readOnly"><button type="button" class="outline" @click="onNewStep(0)" data-testid="btn-add-step">{{ Icon "plus" }} {{ $L.T "sequences.addStep" }}</button></div>
+			{{- end }}
+		</div>
+	</div>
+
+	{{- if $canManage }}
+	{{- /* Activate (from draft) or resume (from paused). */}}
+	<dialog x-ref="activateDialog">
+		<form @submit.prevent="onActivate">
+			<div class="dialog-card content">
+				<header class="dialog-head"><h4 class="dialog-title" x-text="t(seq.status === 'paused' ? 'sequences.resume' : 'sequences.activate')"></h4></header>
+				<section class="dialog-body vstack gap-3">
+					<template x-if="seq.status !== 'paused'">
+						<div class="vstack gap-2">
+							<label><input type="checkbox" x-model="activation.enroll_existing" data-testid="activate-enroll-existing" /> {{ $L.T "sequences.enrollExisting" }}</label>
+							<small data-hint>{{ $L.T "sequences.enrollExistingHelp" }}</small>
+							<template x-if="activation.enroll_existing">
+								<label class="hstack gap-2">{{ $L.T "sequences.staggerOver" }}
+									<input type="number" min="0" max="720" x-model.number="activation.stagger_hours" class="small-input" data-testid="activate-stagger" />
+									{{ $L.T "sequences.unit.hours" }}
+								</label>
+							</template>
+						</div>
+					</template>
+					<template x-if="seq.status === 'paused'">
+						<fieldset class="vstack gap-2">
+							<label><input type="radio" value="now" x-model="activation.resume" name="resume-mode" data-testid="resume-send-now" /> {{ $L.T "sequences.resumeSendNow" }}</label>
+							<label><input type="radio" value="shift" x-model="activation.resume" name="resume-mode" data-testid="resume-shift" /> {{ $L.T "sequences.resumeShift" }}</label>
+						</fieldset>
+					</template>
+				</section>
+				<footer class="dialog-foot hstack gap-3 justify-end">
+					<button type="button" class="outline" @click="$refs.activateDialog.close()">{{ $L.T "globals.buttons.close" }}</button>
+					<button type="submit" data-variant="primary" :disabled="isLoading('sequences')" data-testid="btn-confirm-activate" x-text="t(seq.status === 'paused' ? 'sequences.resume' : 'sequences.activate')"></button>
+				</footer>
+			</div>
+		</form>
+	</dialog>
+
+	{{- if $canTest }}
+	{{- /* Send a test of a step's e-mail. */}}
+	<dialog x-ref="testDialog">
+		<form @submit.prevent="onTestSend">
+			<div class="dialog-card content">
+				<header class="dialog-head"><h4 class="dialog-title">{{ $L.T "campaigns.sendTest" }}</h4></header>
+				<section class="dialog-body vstack gap-2">
+					<label data-field>{{ $L.T "globals.fields.email" }}
+						<input type="email" x-model="test.email" required data-testid="step-test-email" />
+						<small data-hint>{{ $L.T "sequences.testHelp" }}</small>
+					</label>
+				</section>
+				<footer class="dialog-foot hstack gap-3 justify-end">
+					<button type="button" class="outline" @click="$refs.testDialog.close()">{{ $L.T "globals.buttons.close" }}</button>
+					<button type="submit" data-variant="primary" :disabled="isLoading('stepTest')" :aria-busy="isLoading('stepTest')" data-testid="btn-step-test-send">{{ Icon "send" }} {{ $L.T "globals.buttons.send" }}</button>
+				</footer>
+			</div>
+		</form>
+	</dialog>
+	{{- end }}
+
+	{{- /* Add or edit a step. */}}
+	<dialog x-ref="stepDialog" class="condition-dialog">
+		<form @submit.prevent="onSaveStep">
+			<div class="dialog-card content">
+				<header class="dialog-head"><h4 class="dialog-title" x-text="t(step.id ? 'sequences.editStep' : 'sequences.addStep')"></h4></header>
+				<section class="dialog-body vstack gap-3">
+					<template x-if="!step.id">
+						<label data-field>{{ $L.T "globals.fields.subject" }}
+							<input x-model="step.subject" maxlength="1000" required data-testid="step-subject-input" />
+							<small data-hint>{{ $L.T "sequences.subjectHelp" }}</small>
+						</label>
+					</template>
+					<div data-field>
+						<span x-text="t(stepIsFirst() ? 'sequences.delayFirst' : 'sequences.delayNext')"></span>
+						<div class="hstack gap-2">
+							<input type="number" min="0" x-model.number="step.delay_value" class="small-input" aria-label="{{ $L.T "sequences.delay" }}" data-testid="step-delay-value" />
+							<select x-model="step.delay_unit" class="small-input" aria-label="{{ $L.T "sequences.delayUnit" }}" data-testid="step-delay-unit">
+								<option value="minutes">{{ $L.T "sequences.unit.minutes" }}</option>
+								<option value="hours">{{ $L.T "sequences.unit.hours" }}</option>
+								<option value="days">{{ $L.T "sequences.unit.days" }}</option>
+							</select>
+						</div>
+					</div>
+					<template x-if="step.id">
+						<div class="vstack gap-3">
+							<label><input type="checkbox" x-model="step.paused" data-testid="step-paused" /> {{ $L.T "sequences.pauseStep" }}</label>
+							<fieldset class="vstack gap-2">
+								<legend>{{ $L.T "sequences.sendConditions" }}</legend>
+								<label><input type="checkbox" x-model="use.step" data-testid="step-use-conditions" /> {{ $L.T "sequences.sendConditionsUse" }}</label>
+								<template x-if="use.step">
+									<div>
+										<template x-for="cb in [cbs.step]" :key="'step'">
+											<div>{{ template "condition-builder" dict "Root" $ }}</div>
+										</template>
+									</div>
+								</template>
+							</fieldset>
+							<fieldset class="vstack gap-2" data-testid="step-actions">
+								<legend>{{ $L.T "sequences.onSendActions" }}</legend>
+								{{ template "actions-editor" dict "Root" $ }}
+							</fieldset>
+						</div>
+					</template>
+				</section>
+				<footer class="dialog-foot hstack gap-3 justify-end">
+					<button type="button" class="outline" @click="$refs.stepDialog.close()">{{ $L.T "globals.buttons.close" }}</button>
+					<button type="submit" data-variant="primary" :disabled="isLoading('sequences')" data-testid="btn-save-step">{{ $L.T "globals.buttons.save" }}</button>
+				</footer>
+			</div>
+		</form>
+	</dialog>
+	{{- end }}
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/sequence.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

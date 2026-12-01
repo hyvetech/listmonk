@@ -75,12 +75,12 @@ type dashboardView struct {
 
 // ViewDashboard renders the admin dashboard (home) page.
 func (a *App) ViewDashboard(c *echo.Context) error {
-	counts, err := a.core.GetDashboardCounts()
+	counts, err := a.dashboardCounts(c) // fork: brand scope
 	if err != nil {
 		return err
 	}
 
-	charts, err := a.core.GetDashboardCharts()
+	charts, err := a.dashboardCharts(c) // fork: brand scope
 	if err != nil {
 		return err
 	}
@@ -126,11 +126,7 @@ func (a *App) getDashboardCampaigns(c *echo.Context) (models.Campaigns, error) {
 
 	// Either the user has campaigns:get_all permission and can view all campaigns,
 	// or the campaigns are filtered by the lists the user has get|manage access to.
-	hasAllPerm := user.HasPerm(auth.PermCampaignsGetAll)
-	var permittedLists []int
-	if !hasAllPerm {
-		hasAllPerm, permittedLists = user.GetPermittedLists(auth.PermTypeGet | auth.PermTypeManage)
-	}
+	hasAllPerm, permittedLists := user.CampaignLists(auth.PermCampaignsGetAll, auth.PermTypeGet|auth.PermTypeManage) // fork: brand scope
 
 	// Get scheduled campaigns to show on top of the dashboard.
 	camps, _, err := a.core.QueryCampaigns("", []string{models.CampaignStatusScheduled}, nil, "", models.FieldCreatedAt, models.OrderDesc, hasAllPerm, permittedLists, 0, dashboardCampaignCount)

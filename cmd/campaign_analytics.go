@@ -69,8 +69,7 @@ func (a *App) viewAnalytics(c *echo.Context, resource string) error {
 
 	getAll, permittedLists := user.GetPermittedLists(auth.PermTypeGet)
 	if resource == models.ResourceCampaigns {
-		getAll, permittedLists = user.GetPermittedLists(auth.PermTypeGet | auth.PermTypeManage)
-		getAll = getAll || user.HasPerm(auth.PermCampaignsGetAll)
+		getAll, permittedLists = user.CampaignLists(auth.PermCampaignsGetAll, auth.PermTypeGet|auth.PermTypeManage) // fork: brand scope
 	}
 
 	items, err := a.core.GetAnalyticsItems(resource, ids, getAll, permittedLists)

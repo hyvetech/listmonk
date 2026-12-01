@@ -30,6 +30,8 @@
 			{{- else if $subStatus }} {{ template "filter-badge" dict "Label" (list (Dot) (.L.T (printf "globals.terms.%s" $subStatus))) "Class" (printf "status-%s" $subStatus) "URL" ($d.Page.FilterURL $base "subscription_status") }}{{ end }}
 			{{- if $status }} {{ template "filter-badge" dict "Label" (list (Dot) (.L.T (printf "globals.terms.%s" $status))) "Class" (printf "status-%s" $status) "URL" ($d.Page.FilterURL $base "status") }}{{ end }}
 			{{- if gt $d.Page.Page 1 }} {{ template "filter-badge" dict "Label" (.L.Ts "globals.terms.page" "n" (printf "%d" $d.Page.Page)) "URL" ($d.Page.FilterURL $base) }}{{ end }}
+			{{ template "subscriber-tag-filter" . }}{{/* fork */}}
+			{{ template "subscriber-condition-filter" . }}{{/* fork */}}
 		</div>
 		<div class="hstack justify-end buttons">
 			<form action="{{ $base }}" class="search-form" :method="advanced ? 'post' : 'get'">
@@ -79,6 +81,7 @@
 						<button type="button" role="menuitem" class="ghost" data-testid="btn-export-subscribers" @click.prevent="onExport(allSelected, selected, total)">{{ Icon "download-cloud" }} {{ .L.T "globals.buttons.export" }}</button>
 						{{- if $d.Can "subscribers:manage" }}
 							<button type="button" role="menuitem" class="ghost" data-testid="btn-manage-lists" @click.prevent="onOpenManageLists(allSelected, selected)">{{ Icon "list" }} {{ .L.T "subscribers.manageLists" }}</button>
+							{{ template "subscriber-tags-bulk-item" . }}{{/* fork */}}
 							<button type="button" role="menuitem" class="ghost" data-testid="btn-manage-blocklist" @click.prevent="onBlocklistSelected(allSelected, selected, total)">{{ Icon "user-x" }} {{ .L.T "globals.terms.blocklist" }}</button>
 							<hr />
 							<button type="button" role="menuitem" class="ghost" data-variant="danger" data-testid="btn-delete-subscribers" :disabled="isLoading('subscribers')" @click.prevent="onDeleteSelected(allSelected, selected, total)">{{ Icon "trash-2" }} {{ .L.T "globals.buttons.delete" }} <span x-text="numSelected"></span></button>
@@ -182,6 +185,7 @@
 			</div>
 		</form>
 	</dialog>
+	{{ template "subscriber-tags-bulk-dialog" . }}{{/* fork */}}
 </section>
 
 <script type="module" src="{{ URI "/admin/static/js/views/subscribers.js" }}?v={{ .AssetVersion }}" defer></script>

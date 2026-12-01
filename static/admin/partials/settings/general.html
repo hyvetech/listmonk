@@ -14,6 +14,14 @@
 			<small data-hint>{{ .L.T "settings.general.rootURLHelp" }}</small>
 		</label>
 
+		{{/* fork */}}
+		<label data-field>
+			{{ .L.T "settings.general.adminURL" }}
+			<input name="app.admin_url" type="url" pattern="https?://.*" maxlength="300"
+				placeholder="https://admin.yoursite.com" x-model="form['app.admin_url']" data-testid="admin-url" />
+			<small data-hint>{{ .L.T "settings.general.adminURLHelp" }}</small>
+		</label>
+
 		<label data-field>
 			{{ .L.T "settings.general.logoURL" }}
 			<input name="app.logo_url" type="url" pattern="https?://.*" maxlength="300"

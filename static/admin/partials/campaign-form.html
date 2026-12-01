@@ -25,10 +25,14 @@
 				</label>
 			</fieldset>
 
+			{{- /* fork: a sequence step's e-mail goes to its sequence's list, sent by the sequence. */}}
+			{{- $isStep := eq $root.Data.Campaign.Type "sequence" }}
+			{{- if not $isStep }}
 			<fieldset class="card">
 				<legend>{{ $root.L.T "globals.terms.lists" }}</legend>
 				{{ template "list-selector" dict "Root" $root "Model" "form.lists" "ListID" "campaign-lists" "Placeholder" "campaigns.sendToLists" "Disabled" "!canEdit" }}
 			</fieldset>
+			{{- end }}
 
 			<fieldset class="card">
 				<legend>{{ $root.L.Tc "globals.terms.messenger" 1 }}</legend>
@@ -59,6 +63,7 @@
 				</label>
 			</fieldset>
 
+			{{- if not $isStep }}{{/* fork */}}
 			<fieldset class="card">
 				<legend>{{ $root.L.T "campaigns.schedule" }}</legend>
 				<div class="row">
@@ -82,6 +87,7 @@
 					{{- end }}
 				</div>
 			</fieldset>
+			{{- end }}
 
 			<fieldset class="card">
 				<legend>{{ $root.L.T "globals.fields.customHeaders" }}</legend>
@@ -114,7 +120,7 @@
 					<strong>{{ $root.L.T "globals.fields.uuid" }}</strong> <span x-text="form.uuid"></span>
 				</button>
 			</div>
-			{{- if $canSend }}
+			{{- if and $canSend (ne $root.Data.Campaign.Type "sequence") }}{{/* fork: steps are sent by their sequence */}}
 				<div class="hstack justify-end gap-1">
 					<template x-if="canStart">
 						<button type="button" data-variant="primary" @click="onStart">{{ Icon "send" }} {{ $root.L.T "campaigns.start" }}</button>

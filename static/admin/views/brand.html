@@ -1,0 +1,154 @@
+{{ define "admin-brand" -}}
+{{ template "admin-header" . }}
+{{- $d := .Data -}}
+{{- $crumbTitle := .L.T "brands.new" -}}
+{{- if not $d.IsNew }}{{ $crumbTitle = $d.Brand.Name }}{{ end -}}
+{{ template "breadcrumbs" dict "Root" . "Current" $crumbTitle "Parents" (list (dict "Label" (.L.T "globals.terms.settings") "URL" (URI "/admin/settings") "CanLink" (.Data.Can "settings:get")) (dict "Label" (.L.T "brands.title") "URL" (URI "/admin/settings/brands") "CanLink" (.Data.Can "settings:get"))) }}
+{{- $canManage := $d.Can "settings:manage" -}}
+{{- $canMedia := and $canManage ($d.Can "media:get") -}}
+
+<script>
+	window._brand = {{ ToJSON $d.Brand }};
+</script>
+<section class="brand" x-data="brandForm({ isNew: {{ $d.IsNew }}, canManage: {{ $canManage }} })">
+	<header class="page-header">
+		<div class="avatar avatar-title">
+			{{- if not $d.IsNew }}{{ template "avatar-icon" dict "Kind" "brand" "Name" $d.Brand.Name "URL" $d.Brand.LogoURL }}{{ end }}
+			<h1 class="page-title avatar-label">{{ $crumbTitle }}</h1>
+		</div>
+	</header>
+
+	<div class="row page-content">
+		<form method="post" @submit.prevent="onSubmit" class="col-8">
+			<fieldset class="card" :disabled="!canManage">
+				<label data-field>
+					{{ .L.T "globals.fields.name" }}
+					<input name="name" maxlength="200" required autofocus x-model="form.name" data-testid="brand-name" />
+				</label>
+
+				<label data-field>
+					{{ .L.T "brands.slug" }}
+					<input name="slug" maxlength="60" pattern="[a-z0-9]+(-[a-z0-9]+)*" x-model="form.slug" data-testid="brand-slug" {{ if not $d.IsNew }}readonly{{ end }} />
+					<small data-hint>{{ .L.T "brands.slugHelp" }}</small>
+				</label>
+
+				<label data-field>
+					{{ .L.T "brands.rootURL" }}
+					<input name="root_url" type="url" pattern="https?://.*" maxlength="2000" required
+						placeholder="https://mail.example.com" x-model="form.root_url" data-testid="brand-root-url" />
+					<small data-hint>{{ .L.T "brands.rootURLHelp" }}</small>
+				</label>
+
+				<label data-field>
+					{{ .L.T "brands.siteURL" }}
+					<input name="site_url" type="url" pattern="https?://.*" maxlength="2000"
+						placeholder="https://example.com" x-model="form.site_url" />
+					<small data-hint>{{ .L.T "brands.siteURLHelp" }}</small>
+				</label>
+
+				<label data-field>
+					{{ .L.T "brands.logoURL" }}
+					<div class="hstack gap-2">
+						<input name="logo_url" type="url" pattern="https?://.*" maxlength="2000"
+							placeholder="https://example.com/logo.png" x-model="form.logo_url" data-testid="brand-logo-url" />
+						{{- if $canMedia }}
+						<button type="button" class="outline" @click.prevent="onOpenMedia('logo_url')" data-testid="btn-pick-logo-url">{{ Icon "image" }} {{ .L.T "brands.chooseMedia" }}</button>
+						{{- end }}
+					</div>
+					<small data-hint>{{ .L.T "brands.logoHelp" }}</small>
+				</label>
+
+				<label data-field>
+					{{ .L.T "brands.faviconURL" }}
+					<div class="hstack gap-2">
+						<input name="favicon_url" type="url" pattern="https?://.*" maxlength="2000"
+							placeholder="https://example.com/favicon.png" x-model="form.favicon_url" data-testid="brand-favicon-url" />
+						{{- if $canMedia }}
+						<button type="button" class="outline" @click.prevent="onOpenMedia('favicon_url')" data-testid="btn-pick-favicon-url">{{ Icon "image" }} {{ .L.T "brands.chooseMedia" }}</button>
+						{{- end }}
+					</div>
+				</label>
+
+				<label data-field>
+					{{ .L.T "brands.fromAddresses" }}
+					<ot-taginput x-model="form.from_addresses"><input placeholder="Example &lt;news@example.com&gt;" data-testid="brand-from" @blur="$el.value !== '' && $el.closest('ot-taginput').add($el.value)" /></ot-taginput>
+					<small data-hint>{{ .L.T "brands.fromAddressesHelp" }}</small>
+				</label>
+
+				<div data-field>
+					<label for="brand-template">{{ .L.T "brands.defaultTemplate" }}</label>
+					<select id="brand-template" name="default_template_id" x-model.number="form.default_template_id">
+						<option value="0">{{ .L.T "brands.none" }}</option>
+						{{- range $d.Templates }}
+							<option value="{{ .ID }}">{{ .Name }}</option>
+						{{- end }}
+					</select>
+					<small data-hint>{{ .L.T "brands.defaultTemplateHelp" }}</small>
+				</div>
+
+				<label data-field>
+					{{ .L.T "brands.footer" }}
+					<textarea name="footer" rows="4" maxlength="5000" x-model="form.footer"></textarea>
+					<small data-hint>{{ .L.T "brands.footerHelp" }}</small>
+				</label>
+			</fieldset>
+
+			<footer class="hstack justify-between mt-6">
+				<div class="hstack gap-3">
+					{{- if not $d.IsNew }}
+						<button type="button" class="small" data-variant="secondary" title="{{ .L.T "globals.messages.clickToCopy" }}" @click="copyToClipboard(form.id)">
+							<strong>{{ .L.T "globals.fields.id" }}</strong> <span x-text="form.id"></span>
+						</button>
+					{{- end }}
+				</div>
+				{{- if $canManage }}
+					<button type="submit" data-variant="primary" data-testid="btn-save" :disabled="isLoading('brands.save')" :aria-busy="isLoading('brands.save')">{{ .L.T "globals.buttons.save" }}</button>
+				{{- end }}
+			</footer>
+		</form>
+
+		{{- if not $d.IsNew }}
+		<aside class="col-4 vstack gap-4">
+			<section class="card" data-testid="brand-dns">
+				<h3>{{ .L.T "brands.dns.title" }}</h3>
+				{{- if eq $d.Brand.Host $d.DNSTarget }}
+					<p>{{ .L.T "brands.dns.sameHost" }}</p>
+				{{- else }}
+					<p>{{ .L.T "brands.dns.help" }}</p>
+					<table>
+						<tbody>
+							<tr><th>{{ .L.T "globals.fields.type" }}</th><td><code>{{ $d.DNSRecordType }}</code></td></tr>
+							<tr><th>{{ .L.T "brands.host" }}</th><td><code>{{ $d.Brand.Host }}</code></td></tr>
+							<tr><th>{{ .L.T "brands.dns.target" }}</th><td><code>{{ $d.DNSTarget }}</code></td></tr>
+						</tbody>
+					</table>
+					{{- if eq $d.DNSRecordType "CNAME" }}<small data-hint>{{ .L.T "brands.dns.apexNote" }}</small>{{ end }}
+				{{- end }}
+			</section>
+
+			<section class="card" data-testid="brand-smtp">
+				<h3>{{ .L.T "brands.smtp.title" }}</h3>
+				{{- range $d.Routes }}
+					<div class="mb-4">
+						<code>{{ .From }}</code>
+						<div>
+							{{- if .Matched }}<span class="badge" data-variant="success">{{ $.L.T "brands.smtp.matched" }}</span>
+							{{- else }}<span class="badge">{{ $.L.T "brands.smtp.defaultPool" }}</span>{{ end }}
+							{{ range $i, $s := .Servers }}{{ if $i }}, {{ end }}{{ $s }}{{ else }}<span class="text-danger">{{ $.L.T "brands.smtp.noServers" }}</span>{{ end }}
+						</div>
+					</div>
+				{{- else }}
+					<p>{{ .L.T "brands.smtp.noFrom" }}</p>
+				{{- end }}
+				<small data-hint>{{ .L.T "brands.smtp.help" }}</small>
+			</section>
+		</aside>
+		{{- end }}
+	</div>
+	{{- if $canMedia }}{{ template "media-picker" . }}{{ end }}
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/brands.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

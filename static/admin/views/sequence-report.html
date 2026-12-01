@@ -1,0 +1,178 @@
+{{ define "admin-sequence-report" -}}
+{{ template "admin-header" . }}
+{{- $d := .Data -}}
+{{- $q := $d.Sequence -}}
+{{- $r := $d.Report -}}
+{{- $L := .L -}}
+{{- $seqURL := printf "%s/%d" (URI "/admin/automations/sequences") $q.ID -}}
+{{ template "breadcrumbs" dict "Root" . "Current" ($L.T "sequences.report") "Parents" (list (dict "Label" ($L.T "automation.title") "URL" (URI "/admin/automations") "CanLink" true) (dict "Label" ($L.T "sequences.sequences") "URL" (URI "/admin/automations/sequences") "CanLink" true) (dict "Label" $q.Name "URL" $seqURL "CanLink" true)) }}
+{{- $canSubs := $d.Can "subscribers:get" "subscribers:get_all" -}}
+
+<script>
+	window._report = {{ ToJSON $r }};
+	window._steps = {{ ToJSON $r.Steps }};
+</script>
+
+<section class="sequence-report vstack gap-6" x-data="sequenceReport({{ $q.ID }}, {{ ToJSON $d.FromInput }}, {{ ToJSON $d.ToInput }}, { canSubs: {{ $canSubs }} })">
+	<header class="row page-header">
+		<div class="col-8 hstack gap-3">
+			<h1 class="page-title">{{ $q.Name }}</h1>
+			<span class="badge enum seq-status-{{ $q.Status }}">{{ $L.T (printf "sequences.status.%s" $q.Status) }}</span>
+		</div>
+		<div class="col-4 hstack justify-end buttons">
+			<a href="{{ $seqURL }}" class="button outline" data-testid="btn-back-to-builder">{{ Icon "chevron-left" }} {{ $L.T "sequences.backToSequence" }}</a>
+		</div>
+	</header>
+
+	<form method="get" action="{{ $seqURL }}/report" class="card float" @submit="submitting = true" data-testid="report-range">
+		<div class="row">
+			<div class="col-5"><data data-field>{{ template "analytics-date-range" . }}</data></div>
+			<div class="col-3">
+				<data data-field>
+					<label for="report-interval">{{ $L.T "globals.fields.interval" }}</label>
+					<select id="report-interval" name="interval" onchange="this.form.requestSubmit()">
+						{{- range (list "hour" "day" "week" "month") }}
+							<option value="{{ . }}" {{ if eq . $d.Interval }}selected{{ end }}>{{ $L.T (printf "globals.terms.%s" .) }}</option>
+						{{- end }}
+					</select>
+				</data>
+			</div>
+		</div>
+		{{- if not $d.Unique }}<small data-hint>{{ Icon "alert-triangle" }} {{ $L.T "sequences.reportNotUnique" }}</small>{{ end }}
+	</form>
+
+	<div class="row gap-4" data-testid="report-summary">
+		{{- range (list (list "sequences.entered" $r.Entered) (list "sequences.stat.completed" $r.Completed) (list "sequences.stat.converted" $r.Converted) (list "sequences.exited" $r.Exited)) }}
+			<article class="card col-3 stat"><h4 class="title">{{ $L.T (index . 0) }}</h4><p class="text-2" data-testid="report-stat">{{ index . 1 }}</p></article>
+		{{- end }}
+	</div>
+
+	<article class="card float">
+		<h4 class="title">{{ $L.T "sequences.reportChart" }}</h4>
+		<div class="chart-box">
+			<canvas id="chart-report" aria-label="{{ $L.T "sequences.stat.sent" }}" data-extra-label="{{ $L.T "sequences.stat.converted" }}"></canvas>
+			<template>{{ template "empty-state" }}</template>
+		</div>
+	</article>
+
+	<article class="card has-table" data-testid="report-steps">
+		<h4 class="title">{{ $L.T "sequences.reportSteps" }}</h4>
+		<div class="table-wrapper">
+			<table>
+				<thead>
+					<tr>
+						<th>{{ $L.T "sequences.step" }}</th>
+						<th class="align-right">{{ $L.T "sequences.stat.sent" }}</th>
+						<th class="align-right">{{ $L.T "sequences.stat.skipped" }}</th>
+						<th class="align-right">{{ $L.T "sequences.stat.failed" }}</th>
+						<th class="align-right">{{ if $d.Unique }}{{ $L.T "sequences.uniqueOpens" }}{{ else }}{{ $L.T "globals.terms.views" }}{{ end }}</th>
+						<th class="align-right">{{ $L.T "sequences.openRate" }}</th>
+						<th class="align-right">{{ if $d.Unique }}{{ $L.T "sequences.uniqueClicks" }}{{ else }}{{ $L.T "globals.terms.clicks" }}{{ end }}</th>
+						<th class="align-right">{{ $L.T "sequences.clickRate" }}</th>
+						<th class="align-right">{{ $L.T "sequences.stat.unsubscribes" }}</th>
+						<th class="align-right">{{ $L.T "sequences.stat.conversions" }}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{{- range $r.Steps }}
+						<tr data-testid="report-step">
+							<td>{{ .Position }}. {{ .Subject }}{{ if ne .Status "active" }} <span class="badge small">{{ $L.T (printf "sequences.status.%s" .Status) }}</span>{{ end }}</td>
+							<td class="align-right">{{ .Sent }}</td>
+							<td class="align-right">{{ .Skipped }}</td>
+							<td class="align-right">{{ .Failed }}</td>
+							<td class="align-right">{{ if $d.Unique }}{{ .UniqueOpens }}{{ else }}{{ .Opens }}{{ end }}</td>
+							<td class="align-right">{{ .OpenRate $d.Unique }}</td>
+							<td class="align-right">{{ if $d.Unique }}{{ .UniqueClicks }}{{ else }}{{ .Clicks }}{{ end }}</td>
+							<td class="align-right">{{ .ClickRate $d.Unique }}</td>
+							<td class="align-right">{{ .Unsubscribes }}</td>
+							<td class="align-right">{{ .Conversions }}</td>
+						</tr>
+					{{- else }}
+						{{ template "empty-state" 10 }}
+					{{- end }}
+					{{- if or $r.ConversionsNoStep $r.UnsubscribesNoStep }}
+						<tr class="text-muted"><td colspan="8">{{ $L.T "sequences.reportNoStep" }}</td><td class="align-right">{{ $r.UnsubscribesNoStep }}</td><td class="align-right">{{ $r.ConversionsNoStep }}</td></tr>
+					{{- end }}
+				</tbody>
+			</table>
+		</div>
+		<small data-hint>{{ $L.T "conditions.opensUnreliable" }}</small>
+	</article>
+
+	<div class="row gap-4">
+		<article class="card col-6" data-testid="report-exits">
+			<h4 class="title">{{ $L.T "sequences.reportExits" }}</h4>
+			{{- if $r.Exits }}
+				<dl>
+					{{- range $r.Exits }}<dt>{{ $L.T (printf "sequences.reason.%s" .Reason) }}</dt><dd>{{ .Count }}</dd>{{ end }}
+				</dl>
+			{{- else }}{{ template "empty-state" }}{{ end }}
+		</article>
+		<article class="card col-6" data-testid="report-links">
+			<h4 class="title">{{ $L.T "sequences.reportLinks" }}</h4>
+			{{- $any := false }}{{ range $r.Steps }}{{ if .TopLinks }}{{ $any = true }}{{ end }}{{ end }}
+			{{- if $any }}
+				{{- range $r.Steps }}{{ if .TopLinks }}
+					<p class="mt-2"><strong>{{ .Position }}. {{ .Subject }}</strong></p>
+					<ul>{{ range .TopLinks }}<li><span class="text-break">{{ .URL }}</span> — {{ .Clicks }}</li>{{ end }}</ul>
+				{{- end }}{{ end }}
+			{{- else }}{{ template "empty-state" }}{{ end }}
+		</article>
+	</div>
+
+	{{- if $canSubs }}
+	<article class="card has-table" data-testid="report-enrollments">
+		<header class="hstack gap-3 justify-between">
+			<h4 class="title">{{ $L.T "sequences.enrollments" }} <span x-text="`(${total})`"></span></h4>
+			<div class="hstack gap-2">
+				<select x-model="filter.status" @change="load(1)" aria-label="{{ $L.T "globals.fields.status" }}" data-testid="enrollments-status">
+					<option value="">{{ $L.T "sequences.allStatuses" }}</option>
+					{{- range (list "active" "paused" "completed" "converted" "stopped") }}
+						<option value="{{ . }}">{{ $L.T (printf "sequences.enrollment.%s" .) }}</option>
+					{{- end }}
+				</select>
+				<select x-model.number="filter.position" @change="load(1)" aria-label="{{ $L.T "sequences.lastStep" }}" data-testid="enrollments-step">
+					<option value="-1">{{ $L.T "sequences.anyStep" }}</option>
+					<option value="0">{{ $L.T "sequences.noStepYet" }}</option>
+					{{- range $r.Steps }}<option value="{{ .Position }}">{{ .Position }}. {{ .Subject }}</option>{{ end }}
+				</select>
+			</div>
+		</header>
+		<div class="table-wrapper">
+			<table>
+				<thead>
+					<tr>
+						<th>{{ $L.T "globals.fields.email" }}</th>
+						<th>{{ $L.T "globals.fields.status" }}</th>
+						<th>{{ $L.T "sequences.lastStep" }}</th>
+						<th>{{ $L.T "sequences.enrolledAt" }}</th>
+						<th>{{ $L.T "sequences.nextSend" }}</th>
+					</tr>
+				</thead>
+				<tbody>
+					<template x-for="e in rows" :key="e.id">
+						<tr data-testid="enrollment-row">
+							<td><a :href="`/admin/subscribers/${e.subscriber_id}`" x-text="e.email"></a></td>
+							<td x-text="statusText(e)"></td>
+							<td x-text="stepText(e.last_position_sent)"></td>
+							<td x-text="niceDate(e.enrolled_at)"></td>
+							<td x-text="e.next_send_at ? niceDate(e.next_send_at) : '—'"></td>
+						</tr>
+					</template>
+					<template x-if="!rows.length"><tr><td colspan="5" class="text-muted">{{ $L.T "sequences.noEnrollments" }}</td></tr></template>
+				</tbody>
+			</table>
+		</div>
+		<div class="hstack gap-2 justify-end mt-2">
+			<button type="button" class="small outline" @click="load(page - 1)" :disabled="page <= 1">{{ Icon "chevron-left" }}</button>
+			<span x-text="page"></span>
+			<button type="button" class="small outline" @click="load(page + 1)" :disabled="page * perPage >= total">{{ Icon "chevron-right" }}</button>
+		</div>
+	</article>
+	{{- end }}
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/sequence-report.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/gofrs/uuid/v5"
 	"github.com/knadh/listmonk/internal/i18n"
+	"github.com/knadh/listmonk/internal/tags"
 	"github.com/knadh/listmonk/internal/utils"
 	"github.com/knadh/listmonk/models"
 	"github.com/lib/pq"
@@ -98,6 +99,10 @@ type SessionOpt struct {
 	OverwriteSubStatus bool   `json:"overwrite_subscription_status"`
 	Delim              string `json:"delim"`
 	ListIDs            []int  `json:"lists"`
+
+	// fork: tags each imported subscriber with the names in the CSV's
+	// "tags" column, inside the import's transaction. nil ignores the column.
+	TagFn func(tx *sql.Tx, subID int, names []string) error `json:"-"`
 }
 
 // Status represents statistics from an ongoing import session.
@@ -115,6 +120,7 @@ type SubReq struct {
 	Lists          []int    `json:"lists"`
 	ListUUIDs      []string `json:"list_uuids"`
 	PreconfirmSubs bool     `json:"preconfirm_subscriptions"`
+	Tags           []string `json:"-"` // fork: the CSV's "tags" column
 }
 
 type importStatusTpl struct {
@@ -132,7 +138,8 @@ var (
 	csvHeaders = map[string]bool{
 		"email":      true,
 		"name":       true,
-		"attributes": true}
+		"attributes": true,
+		"tags":       true} // fork: pipe-separated tag names
 
 	regexCleanStr = regexp.MustCompile("[[:^ascii:]]")
 )
@@ -308,7 +315,20 @@ func (s *Session) Start() {
 		}
 
 		if s.opt.Mode == ModeSubscribe {
-			_, err = stmt.Exec(uu, sub.Email, sub.Name, sub.Attribs, pq.Array(listIDs), s.opt.SubStatus, s.opt.OverwriteUserInfo, s.opt.OverwriteSubStatus)
+			// fork: the upsert reports subscribers of other brands whose name and
+			// attributes it left alone.
+			var (
+				rUUID string
+				rID   int
+				kept  bool
+			)
+			err = stmt.QueryRow(uu, sub.Email, sub.Name, sub.Attribs, pq.Array(listIDs), s.opt.SubStatus, s.opt.OverwriteUserInfo, s.opt.OverwriteSubStatus).Scan(&rUUID, &rID, &kept)
+			if err == nil && kept {
+				s.log.Printf("existing, not overwritten: %s", sub.Email)
+			}
+			if err == nil && len(sub.Tags) > 0 && s.opt.TagFn != nil { // fork
+				err = s.opt.TagFn(tx, rID, sub.Tags)
+			}
 		} else if s.opt.Mode == ModeBlocklist {
 			_, err = stmt.Exec(uu, sub.Email, sub.Name, sub.Attribs)
 		}
@@ -589,6 +609,11 @@ func (s *Session) LoadCSV(srcPath string, delim rune) error {
 			} else {
 				sub.Attribs = attribs
 			}
+		}
+
+		// fork: tag names, "a|b|c".
+		if v := row["tags"]; v != "" {
+			sub.Tags = tags.ParseNames(v, "|")
 		}
 
 		// Send the subscriber to the queue.

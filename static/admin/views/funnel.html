@@ -1,0 +1,88 @@
+{{ define "admin-funnel" -}}
+{{ template "admin-header" . }}
+{{ template "breadcrumbs" dict "Root" . "Current" (.L.T "funnel.report") "Parents" (list (dict "Label" (.L.T "automation.title") "URL" (URI "/admin/automations") "CanLink" true)) }}
+{{- $d := .Data -}}
+{{- $L := .L -}}
+
+<script>
+	window._funnel = {{ ToJSON $d.Results }};
+</script>
+
+<section class="funnel vstack gap-6" x-data="funnelReport({{ ToJSON $d.Stages }}, {{ ToJSON $d.FromInput }}, {{ ToJSON $d.ToInput }})">
+	<header class="page-header">
+		<h1 class="page-title">{{ $L.T "funnel.report" }}</h1>
+	</header>
+
+	{{- if eq .Fork.Brand.ID 0 }}
+		<div role="alert" data-testid="funnel-brand">{{ $L.T "funnel.selectBrand" }}</div>
+	{{- else }}
+	<form method="get" action="{{ URI "/admin/automations/funnel" }}" class="card float vstack gap-3" @submit="onSubmit" data-testid="funnel-form">
+		<p class="text-muted">{{ $L.T "funnel.help" }}</p>
+		<input type="hidden" name="stages" :value="stagesParam()" />
+		<ol class="vstack gap-2">
+			<template x-for="(s, i) in stages" :key="s.key">
+				<li class="hstack gap-2" data-testid="funnel-stage">
+					<select x-model="s.type" @change="s.id = 0" aria-label="{{ $L.T "funnel.stage" }}" data-testid="funnel-stage-type">
+						{{- range $d.StageTypes }}
+							<option value="{{ . }}">{{ $L.T (printf "funnel.stage.%s" .) }}</option>
+						{{- end }}
+					</select>
+					<select x-model.number="s.id" required aria-label="{{ $L.T "funnel.object" }}" data-testid="funnel-stage-object">
+						<option value="0" disabled :selected="!s.id">…</option>
+						<template x-for="o in objects(s.type)" :key="o.id"><option :value="o.id" x-text="o.name" :selected="o.id === s.id"></option></template>
+					</select>
+					<button type="button" class="ghost icon" @click="stages.splice(i, 1)" :disabled="stages.length <= 2" aria-label="{{ $L.T "globals.buttons.delete" }}">{{ Icon "x" }}</button>
+				</li>
+			</template>
+		</ol>
+		<div class="hstack gap-3">
+			<button type="button" class="small outline" @click="onAdd" :disabled="stages.length >= 6" data-testid="btn-funnel-add">{{ Icon "plus" }} {{ $L.T "funnel.addStage" }}</button>
+		</div>
+		<div class="row">
+			<div class="col-6"><data data-field>{{ template "analytics-date-range" . }}</data></div>
+			<div class="col-6 hstack justify-end">
+				<button type="submit" data-variant="primary" :disabled="submitting || !complete()" data-testid="btn-funnel-run">{{ $L.T "funnel.run" }}</button>
+			</div>
+		</div>
+		<small data-hint>{{ $L.T "funnel.rangeHelp" }}</small>
+	</form>
+
+	{{- if $d.Error }}
+		<div role="alert" data-variant="danger" data-testid="funnel-error">{{ $d.Error }}</div>
+	{{- end }}
+
+	<template x-if="results.length">
+		<article class="card has-table" data-testid="funnel-results">
+			<div class="table-wrapper">
+				<table>
+					<thead>
+						<tr>
+							<th>{{ $L.T "funnel.stage" }}</th>
+							<th class="align-right">{{ $L.T "funnel.subscribersCol" }}</th>
+							<th class="align-right">{{ $L.T "funnel.fromPrevious" }}</th>
+							<th class="align-right">{{ $L.T "funnel.fromFirst" }}</th>
+							<th class="align-right">{{ $L.T "funnel.medianTime" }}</th>
+						</tr>
+					</thead>
+					<tbody>
+						<template x-for="(r, i) in results" :key="i">
+							<tr data-testid="funnel-result">
+								<td x-text="`${i + 1}. ${stageText(r)}`"></td>
+								<td class="align-right" data-testid="funnel-count" x-text="r.count"></td>
+								<td class="align-right" x-text="i ? pct(r.from_previous) : '—'"></td>
+								<td class="align-right" x-text="i ? pct(r.from_first) : '—'"></td>
+								<td class="align-right" x-text="i ? duration(r.median_seconds) : '—'"></td>
+							</tr>
+						</template>
+					</tbody>
+				</table>
+			</div>
+		</article>
+	</template>
+	{{- end }}
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/funnel.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

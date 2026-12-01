@@ -1,0 +1,206 @@
+{{- /* fork: the condition builder (internal/conditions). One partial used
+	wherever conditions are edited. It edits two levels (a group of
+	conditions and sub-groups of conditions); deeper trees open in the JSON
+	editor. Data: "Root" (template root). The Alpine scope must provide a
+	conditionBuilder component (static/admin/assets/js/views/conditions.js)
+	as `cb`. */ -}}
+{{ define "condition-builder" }}
+{{- $L := .Root.L -}}
+<div class="condition-builder vstack gap-3" data-testid="condition-builder">
+	<template x-if="!cb.raw">
+		<div class="vstack gap-3">
+			<div class="hstack gap-2">
+				<select x-model="cb.root.op" aria-label="{{ $L.T "conditions.match" }}" data-testid="cond-root-op">
+					<option value="all">{{ $L.T "conditions.all" }}</option>
+					<option value="any">{{ $L.T "conditions.any" }}</option>
+					<option value="none">{{ $L.T "conditions.none" }}</option>
+				</select>
+			</div>
+
+			<template x-for="(node, i) in cb.root.items" :key="node.key">
+				<div class="cond-node">
+					<template x-if="node.items">
+						<fieldset class="cond-group card vstack gap-2" data-testid="cond-group">
+							<div class="hstack gap-2 justify-between">
+								<select x-model="node.op" aria-label="{{ $L.T "conditions.match" }}">
+									<option value="all">{{ $L.T "conditions.all" }}</option>
+									<option value="any">{{ $L.T "conditions.any" }}</option>
+									<option value="none">{{ $L.T "conditions.none" }}</option>
+								</select>
+								<button type="button" class="ghost icon" @click="cb.remove(cb.root.items, i)" aria-label="{{ $L.T "globals.buttons.delete" }}">{{ Icon "trash-2" }}</button>
+							</div>
+							<template x-for="(leaf, j) in node.items" :key="leaf.key">
+								<div class="hstack gap-2 cond-row">
+									{{ template "condition-leaf" $L }}
+									<button type="button" class="ghost icon" @click="cb.remove(node.items, j)" aria-label="{{ $L.T "globals.buttons.delete" }}">{{ Icon "x" }}</button>
+								</div>
+							</template>
+							<div><button type="button" class="small outline" @click="cb.addLeaf(node.items)">{{ Icon "plus" }} {{ $L.T "conditions.addCondition" }}</button></div>
+						</fieldset>
+					</template>
+					<template x-if="!node.items">
+						<template x-for="leaf in [node]" :key="leaf.key">
+							<div class="hstack gap-2 cond-row" data-testid="cond-row">
+								{{ template "condition-leaf" $L }}
+								<button type="button" class="ghost icon" @click="cb.remove(cb.root.items, i)" aria-label="{{ $L.T "globals.buttons.delete" }}">{{ Icon "x" }}</button>
+							</div>
+						</template>
+					</template>
+				</div>
+			</template>
+
+			<div class="hstack gap-2">
+				<button type="button" class="small outline" @click="cb.addLeaf(cb.root.items)" data-testid="btn-add-condition">{{ Icon "plus" }} {{ $L.T "conditions.addCondition" }}</button>
+				<button type="button" class="small outline" @click="cb.addGroup()" data-testid="btn-add-group">{{ Icon "plus" }} {{ $L.T "conditions.addGroup" }}</button>
+				<button type="button" class="small ghost" @click="cb.toRaw()" data-testid="btn-cond-json">{{ Icon "code" }} JSON</button>
+			</div>
+		</div>
+	</template>
+
+	<template x-if="cb.raw">
+		<div class="vstack gap-2">
+			<textarea rows="8" x-model="cb.rawText" class="code" aria-label="JSON" data-testid="cond-json"></textarea>
+			<div><button type="button" class="small outline" @click="cb.fromRaw()" :disabled="!cb.canEdit()">{{ $L.T "conditions.backToEditor" }}</button></div>
+		</div>
+	</template>
+
+	<template x-if="cb.usesTracking() && !cb.individualTracking">
+		<div role="alert" data-variant="warning" data-testid="cond-tracking-warning">{{ $L.T "conditions.trackingOff" }}</div>
+	</template>
+</div>
+<script type="module" src="{{ URI "/admin/static/js/views/conditions.js" }}?v={{ .Root.AssetVersion }}" defer></script>
+{{ end }}
+
+{{- /* fork: one condition (bound to `leaf`) in the builder. */ -}}
+{{ define "condition-leaf" }}
+<select x-model="leaf.type" @change="cb.resetLeaf(leaf)" aria-label="{{ .T "conditions.type" }}" data-testid="cond-type">
+	<option value="has_tag">{{ .T "conditions.t.has_tag" }}</option>
+	<option value="lacks_tag">{{ .T "conditions.t.lacks_tag" }}</option>
+	<option value="on_list">{{ .T "conditions.t.on_list" }}</option>
+	<option value="not_on_list">{{ .T "conditions.t.not_on_list" }}</option>
+	<option value="attribute">{{ .T "conditions.t.attribute" }}</option>
+	<option value="clicked">{{ .T "conditions.t.clicked" }}</option>
+	<option value="not_clicked">{{ .T "conditions.t.not_clicked" }}</option>
+	<option value="opened">{{ .T "conditions.t.opened" }}</option>
+	<option value="not_opened">{{ .T "conditions.t.not_opened" }}</option>
+	<option value="subscribed_for">{{ .T "conditions.t.subscribed_for" }}</option>
+	<optgroup label="{{ .T "sequences.sequences" }}" :hidden="!cb.withSequences" :disabled="!cb.withSequences">
+		<option value="in_sequence" :selected="leaf.type === 'in_sequence'">{{ .T "conditions.t.in_sequence" }}</option>
+		<option value="completed_sequence" :selected="leaf.type === 'completed_sequence'">{{ .T "conditions.t.completed_sequence" }}</option>
+		<option value="converted_in_sequence" :selected="leaf.type === 'converted_in_sequence'">{{ .T "conditions.t.converted_in_sequence" }}</option>
+	</optgroup>
+</select>
+
+<template x-if="['in_sequence', 'completed_sequence', 'converted_in_sequence'].includes(leaf.type)">
+	<select x-model.number="leaf.sequence_id" aria-label="{{ .T "sequences.sequence" }}" data-testid="cond-sequence">
+		<option value="0" disabled :selected="!leaf.sequence_id">{{ .T "sequences.sequence" }}…</option>
+		<template x-for="q in cb.sequences" :key="q.id"><option :value="q.id" x-text="q.name" :selected="q.id === leaf.sequence_id"></option></template>
+	</select>
+</template>
+
+<template x-if="leaf.type === 'has_tag' || leaf.type === 'lacks_tag'">
+	<select x-model.number="leaf.tag_id" aria-label="{{ .T "tags.tag" }}" data-testid="cond-tag">
+		<option value="0" disabled>{{ .T "tags.tag" }}…</option>
+		<template x-for="t in cb.tags" :key="t.id"><option :value="t.id" x-text="t.name" :selected="t.id === leaf.tag_id"></option></template>
+	</select>
+</template>
+
+<template x-if="leaf.type === 'on_list' || leaf.type === 'not_on_list' || leaf.type === 'subscribed_for'">
+	<span class="hstack gap-2">
+		<template x-if="leaf.type === 'subscribed_for'">
+			<span class="hstack gap-2">
+				<select x-model="leaf.op" aria-label="{{ .T "conditions.op" }}">
+					<option value="more">{{ .T "conditions.more" }}</option>
+					<option value="less">{{ .T "conditions.less" }}</option>
+				</select>
+				<input type="number" min="1" max="3650" x-model.number="leaf.days" class="small-input" aria-label="{{ .T "conditions.days" }}" />
+				<span>{{ .T "conditions.days" }}</span>
+			</span>
+		</template>
+		<select x-model.number="leaf.list_id" aria-label="{{ .Tc "globals.terms.list" 1 }}" data-testid="cond-list">
+			<template x-if="leaf.type === 'subscribed_for'"><option value="0" :selected="!leaf.list_id">{{ .T "conditions.anyList" }}</option></template>
+			<template x-if="leaf.type !== 'subscribed_for'"><option value="0" disabled :selected="!leaf.list_id">{{ .Tc "globals.terms.list" 1 }}…</option></template>
+			<template x-for="l in cb.lists" :key="l.id"><option :value="l.id" x-text="l.name" :selected="l.id === leaf.list_id"></option></template>
+		</select>
+	</span>
+</template>
+
+<template x-if="leaf.type === 'attribute'">
+	<span class="hstack gap-2">
+		<input x-model.trim="leaf.attr" placeholder="plan.tier" class="small-input" aria-label="{{ .T "conditions.key" }}" data-testid="cond-key" />
+		<select x-model="leaf.op" aria-label="{{ .T "conditions.op" }}" data-testid="cond-op">
+			<option value="eq">=</option>
+			<option value="neq">≠</option>
+			<option value="contains">{{ .T "conditions.contains" }}</option>
+			<option value="not_contains">{{ .T "conditions.notContains" }}</option>
+			<option value="starts_with">{{ .T "conditions.startsWith" }}</option>
+			<option value="gt">&gt;</option>
+			<option value="gte">≥</option>
+			<option value="lt">&lt;</option>
+			<option value="lte">≤</option>
+			<option value="exists">{{ .T "conditions.exists" }}</option>
+			<option value="not_exists">{{ .T "conditions.notExists" }}</option>
+		</select>
+		<template x-if="leaf.op !== 'exists' && leaf.op !== 'not_exists'">
+			<span class="hstack gap-2">
+				<input x-model="leaf.value" class="small-input" aria-label="{{ .T "conditions.value" }}" data-testid="cond-value" />
+				<template x-if="leaf.op === 'eq' || leaf.op === 'neq'">
+					<label class="text-small"><input type="checkbox" x-model="leaf.numeric" /> {{ .T "conditions.asNumber" }}</label>
+				</template>
+			</span>
+		</template>
+	</span>
+</template>
+
+<template x-if="['clicked', 'not_clicked', 'opened', 'not_opened'].includes(leaf.type)">
+	<span class="hstack gap-2">
+		<select x-model.number="leaf.campaign_id" aria-label="{{ .Tc "globals.terms.campaign" 1 }}" data-testid="cond-campaign">
+			<option value="0">{{ .T "conditions.anyCampaign" }}</option>
+			<template x-for="c in cb.campaigns" :key="c.id"><option :value="c.id" x-text="c.name" :selected="c.id === leaf.campaign_id"></option></template>
+		</select>
+		<template x-if="leaf.type === 'clicked' || leaf.type === 'not_clicked'">
+			<input x-model.trim="leaf.url" placeholder="https://…" class="small-input" aria-label="URL" data-testid="cond-url" />
+		</template>
+		<label class="hstack gap-1 text-small">{{ .T "conditions.withinDays" }}
+			<input type="number" min="0" max="3650" x-model.number="leaf.within_days" class="small-input" aria-label="{{ .T "conditions.withinDays" }}" />
+		</label>
+		<template x-if="leaf.type === 'opened' || leaf.type === 'not_opened'">
+			<small class="text-light" data-testid="cond-opens-unreliable">{{ .T "conditions.opensUnreliable" }}</small>
+		</template>
+	</span>
+</template>
+{{ end }}
+
+{{- /* fork: "Filter by condition" on the subscribers page (brand views). */ -}}
+{{ define "subscriber-condition-filter" }}
+{{- if ne .Fork.Brand.ID 0 }}
+<span x-data="subscriberCondFilter({ individualTracking: {{ .ConfigJS.Privacy.IndividualTracking }}, sequences: {{ .Data.Can "automations:get" }} })" data-testid="cond-filter">
+	<template x-if="active">
+		<span class="badge filter-tag" data-testid="cond-filter-badge">
+			{{ Icon "code" }} {{ .L.T "conditions.filter" }}
+			<a :href="clearURL" class="unstyled" aria-label="{{ .L.T "globals.buttons.clear" }}">{{ Icon "x" }}</a>
+		</span>
+	</template>
+	<button type="button" class="small outline" @click="open()" data-testid="btn-cond-filter">{{ Icon "code" }} {{ .L.T "conditions.filter" }}</button>
+
+	<dialog x-ref="condDialog" class="condition-dialog">
+		<form @submit.prevent="apply()">
+			<div class="dialog-card content">
+				<header class="dialog-head"><h4 class="dialog-title">{{ .L.T "conditions.filter" }}</h4></header>
+				<section class="dialog-body vstack gap-4">
+					{{ template "condition-builder" dict "Root" . }}
+					<template x-if="preview">
+						<p data-testid="cond-preview" x-text="previewText"></p>
+					</template>
+				</section>
+				<footer class="dialog-foot hstack gap-3 justify-end">
+					<button type="button" class="outline" @click="$refs.condDialog.close()">{{ .L.T "globals.buttons.close" }}</button>
+					<button type="button" class="outline" @click="onPreview()" :disabled="isLoading('conditions')" data-testid="btn-cond-preview">{{ .L.T "conditions.preview" }}</button>
+					<button type="submit" data-variant="primary" data-testid="btn-cond-apply">{{ .L.T "globals.buttons.filter" }}</button>
+				</footer>
+			</div>
+		</form>
+	</dialog>
+</span>
+{{- end }}
+{{ end }}

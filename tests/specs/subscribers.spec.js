@@ -69,8 +69,11 @@ async function bulkManageLists(page, {
     await dialog.getByTestId('preconfirm').check();
   }
 
+  // The page reloads after the change; wait for it, or a navigation right
+  // after this would be aborted by it.
   await Promise.all([
     page.waitForResponse((r) => /\/api\/subscribers(\/query)?\/lists/.test(r.url()) && r.request().method() === 'PUT'),
+    page.waitForEvent('load'),
     dialog.locator('button[type=submit]').click(),
   ]);
 }
@@ -81,7 +84,8 @@ async function bulkConfirm(page, {
 }) {
   await openBulkMenu(page, { selectAll });
   await page.getByTestId(testid).click();
-  await Promise.all([page.waitForResponse(match), confirm(page)]);
+  // As above: the page reloads after the action.
+  await Promise.all([page.waitForResponse(match), page.waitForEvent('load'), confirm(page)]);
 }
 
 test.describe.configure({ mode: 'serial' });
@@ -201,8 +205,10 @@ test.describe('Subscribers: create, edit & delete', () => {
       form.getByTestId('btn-save').click(),
     ]);
 
-    // The listing shows the new subscriber on the Default list.
-    await page.goto(SUBSCRIBERS);
+    // Saving goes to the listing by itself (a goto here raced that
+    // navigation and was aborted). The listing shows the new subscriber on
+    // the Default list.
+    await page.waitForURL((u) => u.pathname === '/admin/subscribers');
     const row = subRow(page, 'created@example.com');
     await expect(row).toBeVisible();
     await expect(row).toContainText('Default list');

@@ -73,6 +73,7 @@ func upgrade(db *sqlx.DB, fs stuffbin.FileSystem, prompt bool, record bool) {
 	// No migrations to run.
 	if len(toRun) == 0 {
 		lo.Printf("no upgrades to run. Database is up to date.")
+		runForkMigrations(db) // fork: see FORK_CHANGES.md
 		return
 	}
 
@@ -96,12 +97,15 @@ func upgrade(db *sqlx.DB, fs stuffbin.FileSystem, prompt bool, record bool) {
 		}
 	}
 
+	runForkMigrations(db) // fork: see FORK_CHANGES.md
 	lo.Printf("upgrade complete")
 }
 
 // checkUpgrade checks if the current database schema matches the expected
 // binary version.
 func checkUpgrade(db *sqlx.DB) {
+	checkForkUpgrade(db) // fork: see FORK_CHANGES.md
+
 	lastVer, toRun, err := getPendingMigrations(db)
 	if err != nil {
 		lo.Fatalf("error checking migrations: %v", err)

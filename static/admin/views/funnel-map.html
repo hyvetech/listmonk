@@ -1,0 +1,34 @@
+{{ define "admin-funnel-map" -}}
+{{ template "admin-header" . }}
+{{ template "breadcrumbs" dict "Root" . "Current" (.L.T "funnel.map") "Parents" (list (dict "Label" (.L.T "automation.title") "URL" (URI "/admin/automations") "CanLink" true)) }}
+{{- $d := .Data -}}
+
+<script>
+	window._funnelMap = {{ if $d.Map }}{{ ToJSON $d.Map }}{{ else }}null{{ end }};
+</script>
+
+<section class="funnel-map vstack gap-4" x-data="funnelMap">
+	<header class="page-header">
+		<h1 class="page-title">{{ .L.T "funnel.map" }}</h1>
+	</header>
+	{{- if not $d.Map }}
+		<div role="alert" data-testid="funnel-map-brand">{{ .L.T "funnel.selectBrand" }}</div>
+	{{- else }}
+		<p class="text-muted">{{ .L.T "funnel.mapHelp" }}</p>
+		<template x-if="loops">
+			<div role="alert" data-variant="warning" data-testid="funnel-map-loops">{{ .L.T "funnel.mapLoops" }}</div>
+		</template>
+		<template x-if="empty">
+			<p data-testid="funnel-map-empty">{{ .L.T "funnel.mapEmpty" }}</p>
+		</template>
+		<template x-if="failed">
+			<div role="alert" data-variant="danger" data-testid="funnel-map-failed">{{ .L.T "funnel.mapFailed" }}</div>
+		</template>
+		<div class="card funnel-map-diagram" x-ref="diagram" x-show="!empty && !failed" data-testid="funnel-map-diagram" style="overflow: auto;"></div>
+	{{- end }}
+</section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/funnel-map.js" }}?v={{ .AssetVersion }}" defer></script>
+
+{{ template "admin-footer" . -}}
+{{ end }}

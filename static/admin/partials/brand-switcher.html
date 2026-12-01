@@ -1,0 +1,118 @@
+{{- /* fork: brand switcher in the admin header. Switching opens the
+	dashboard: the current page may show an item of the previous brand. */ -}}
+{{ define "brand-switcher" }}
+{{- if .Fork.Brands }}
+	<label class="brand-switcher" data-testid="brand-switcher">
+		<select data-testid="brand-select" aria-label="{{ .L.T "brands.switcher" }}"
+			@change="document.cookie = 'lm_brand=' + $event.target.value + '; path=/; max-age=31536000; samesite=lax'; location.href = '{{ URI "/admin" }}'">
+			{{- if not .Fork.Restricted }}<option value="0" {{ if eq .Fork.Brand.ID 0 }}selected{{ end }}>{{ .L.T "brands.allBrands" }}</option>{{ end }}
+			{{- range .Fork.Brands }}
+				<option value="{{ .ID }}" {{ if eq .ID $.Fork.Brand.ID }}selected{{ end }}>{{ .Name }}</option>
+			{{- end }}
+		</select>
+	</label>
+{{- end }}
+{{ end }}
+
+{{- /* fork: a list's brand on the list form. A new list takes the brand
+	selected in the switcher; in "All brands", it's chosen here. A list's brand
+	can't be changed on the form (see "Move list to brand"). */ -}}
+{{ define "list-brand-field" }}
+{{- $root := .Root -}}
+{{- if and .IsNew (eq $root.Fork.Brand.ID 0) (gt (len $root.Fork.Brands) 1) }}
+	<div data-field>
+		<label for="list-brand">{{ $root.L.T "brands.brand" }}</label>
+		<select id="list-brand" name="brand_id" required x-model.number="form.brand_id" data-testid="list-brand">
+			<option value="0" disabled>{{ $root.L.T "brands.chooseBrand" }}</option>
+			{{- range $root.Fork.Brands }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}
+		</select>
+	</div>
+{{- else }}
+	{{- $id := $root.Fork.Brand.ID -}}
+	{{- if not .IsNew }}{{ $id = $root.Data.List.BrandID }}{{ end -}}
+	{{- range $root.Fork.Brands }}{{ if eq .ID $id }}
+		<div data-field>
+			<label>{{ $root.L.T "brands.brand" }}</label>
+			<input readonly value="{{ .Name }}" data-testid="list-brand-name" />
+		</div>
+	{{- end }}{{ end }}
+{{- end }}
+{{ end }}
+
+{{- /* fork: restrict a user to brands (user edit page). */ -}}
+{{ define "user-brands" }}
+{{- $root := .Root -}}
+<section class="page-content content" x-data="userBrands({ userID: {{ .UserID }} })" data-testid="user-brands">
+	<fieldset class="card" {{ if not .CanSave }}disabled{{ end }}>
+		<legend>{{ $root.L.T "brands.userBrands" }}</legend>
+		<div class="vstack gap-2">
+			{{- range $root.Fork.Brands }}
+				<label><input type="checkbox" value="{{ .ID }}" x-model.number="brandIDs" data-testid="user-brand-{{ .ID }}" /> {{ .Name }}</label>
+			{{- end }}
+		</div>
+		<small data-hint>{{ $root.L.T "brands.userBrandsHelp" }}</small>
+		{{- if .CanSave }}
+			<footer class="mt-4">
+				<button type="button" data-variant="primary" @click="onSave" :disabled="!loaded || isLoading('userBrands')" data-testid="btn-save-user-brands">{{ $root.L.T "globals.buttons.save" }}</button>
+			</footer>
+		{{- end }}
+	</fieldset>
+</section>
+<script type="module" src="{{ URI "/admin/static/js/views/fork.js" }}?v={{ $root.AssetVersion }}" defer></script>
+{{ end }}
+
+{{- /* fork: move a list to another brand (list edit page). */ -}}
+{{ define "list-move" }}
+{{- $root := .Root -}}
+{{- $list := .List -}}
+<section class="page-content content" x-data="listMove({ listID: {{ $list.ID }} })" data-testid="list-move">
+	<fieldset class="card">
+		<legend>{{ $root.L.T "brands.move.title" }}</legend>
+		<small data-hint>{{ $root.L.T "brands.move.help" }}</small>
+		<div class="hstack gap-4 mt-4">
+			<select x-model.number="brandID" @change="plan = null" aria-label="{{ $root.L.T "brands.brand" }}" data-testid="move-brand">
+				<option value="0" disabled>{{ $root.L.T "brands.chooseBrand" }}</option>
+				{{- range $root.Fork.Brands }}{{ if ne .ID $list.BrandID }}<option value="{{ .ID }}">{{ .Name }}</option>{{ end }}{{ end }}
+			</select>
+			<button type="button" class="outline" @click="onCheck" :disabled="!brandID || isLoading('listMove')" data-testid="btn-move-check">{{ $root.L.T "brands.move.check" }}</button>
+			<button type="button" data-variant="danger" @click="onMove" :disabled="!plan || !plan.ok || isLoading('listMove')" data-testid="btn-move">{{ $root.L.T "brands.move.move" }}</button>
+		</div>
+
+		<template x-if="plan">
+			<div class="mt-4" data-testid="move-plan">
+				<dl>
+					<dt>{{ $root.L.T "brands.move.subscriptions" }}</dt><dd x-text="plan.subscriptions"></dd>
+					<dt>{{ $root.L.T "brands.move.leaving" }}</dt><dd x-text="plan.leaving_from_brand"></dd>
+				</dl>
+				<template x-if="plan.blocking.length">
+					<div role="alert" data-variant="danger" data-testid="move-blocking">
+						<strong>{{ $root.L.T "brands.move.blocking" }}</strong>
+						<ul><template x-for="c in plan.blocking" :key="c.id"><li><span x-text="c.name"></span>: <span x-text="reason(c.reason)"></span></li></template></ul>
+					</div>
+				</template>
+				<template x-if="plan.sequences.length">
+					<div role="alert" data-variant="danger" data-testid="move-sequences">
+						<strong>{{ $root.L.T "brands.move.sequences" }}</strong>
+						<ul><template x-for="q in plan.sequences" :key="q.id"><li x-text="q.name"></li></template></ul>
+					</div>
+				</template>
+				<template x-if="plan.rules.length">
+					<div role="alert" data-variant="danger" data-testid="move-rules">
+						<strong>{{ $root.L.T "brands.move.rules" }}</strong>
+						<ul><template x-for="r in plan.rules" :key="r.id"><li x-text="r.name"></li></template></ul>
+					</div>
+				</template>
+				<template x-if="plan.moving.length">
+					<div><strong>{{ $root.L.T "brands.move.moving" }}</strong>
+						<ul><template x-for="c in plan.moving" :key="c.id"><li x-text="c.name"></li></template></ul></div>
+				</template>
+				<template x-if="plan.staying.length">
+					<div><strong>{{ $root.L.T "brands.move.staying" }}</strong>
+						<ul><template x-for="c in plan.staying" :key="c.id"><li x-text="c.name"></li></template></ul></div>
+				</template>
+			</div>
+		</template>
+	</fieldset>
+</section>
+<script type="module" src="{{ URI "/admin/static/js/views/fork.js" }}?v={{ $root.AssetVersion }}" defer></script>
+{{ end }}
