@@ -41,11 +41,49 @@ Known limitations: subscribers are still one record per e-mail address, shared b
 
 ## Install and upgrade
 
-The installation instructions further down are upstream's: their release downloads and Docker images (`listmonk/listmonk`) are stock listmonk, without these features. Build this fork from source instead.
+The installation instructions further down are upstream's: their release downloads and Docker images (`listmonk/listmonk`) are stock listmonk, without these features. Use these instead.
 
-### Build it
+The fork's image is [`hyvetech/listmonk-brands`](https://hub.docker.com/r/hyvetech/listmonk-brands) on Docker Hub, for amd64 and arm64. Tags: `latest`, and one per release that never changes, e.g. `7.0.0-beta.1-brands.1` (the upstream version it's built on, then the fork's release number).
 
-Docker image (needs only Docker):
+### New install (Docker)
+
+```shell
+mkdir listmonk && cd listmonk
+curl -fL -o docker-compose.yml https://github.com/hyvetech/listmonk/raw/brands/docker-compose.brands.yml
+docker compose up -d
+```
+
+Then visit `http://localhost:9000` and create the admin user. [docker-compose.brands.yml](docker-compose.brands.yml) is upstream's compose file with the fork's image, saved as `docker-compose.yml` so the `docker compose` commands below work as written: its start command installs the database on the first start and runs the upgrade on later ones. Pin a release tag in it instead of `latest` to upgrade only when you choose. A default brand is created from the site's root URL, logo and From address.
+
+### Upgrading an existing listmonk install
+
+Upgrading from stock listmonk (v7, or an older version: upstream's own migrations run first) keeps everything: subscribers, lists, campaigns, templates, tracking data and users. It creates the default brand from your current settings, assigns every list to it and makes every template shared.
+
+**The upgrade is one-way.** After it there's no supported way back to stock listmonk, so back up first.
+
+With upstream's docker-compose.yml:
+
+1. Back up the database: `docker compose exec -T db pg_dump -Fc -U listmonk listmonk > listmonk-before-brands.dump`
+2. In docker-compose.yml, change the app's `image: listmonk/listmonk:latest` to `image: hyvetech/listmonk-brands:7.0.0-beta.1-brands.1` (or the latest release tag).
+3. `docker compose pull app && docker compose up -d`. The start command runs the upgrade before listmonk starts; `docker compose logs app` shows the migrations.
+
+With the binary: back up with `pg_dump`, stop listmonk, run the fork's `./listmonk --upgrade --yes`, then start it.
+
+You can run the upgrade more than once; it skips migrations that already ran. This version is a v7 beta, and like upstream's beta builds it also runs any pending migrations each time it starts.
+
+To go back, switch the image back to the version you had and restore the backup into a fresh database:
+
+```shell
+docker compose stop app
+docker compose exec db dropdb -U listmonk listmonk
+docker compose exec db createdb -U listmonk listmonk
+docker compose exec -T db pg_restore -U listmonk -d listmonk < listmonk-before-brands.dump
+docker compose up -d
+```
+
+### Building it yourself
+
+Docker image:
 
 ```shell
 git clone https://github.com/hyvetech/listmonk.git && cd listmonk
@@ -54,30 +92,9 @@ docker build -f docker/Dockerfile.release \
   -t listmonk-brands .
 ```
 
-Or a single binary (needs Go and [Bun](https://bun.sh)): `touch static/admin/assets/static/icons.svg && make dist` builds `./listmonk` with the admin assets packed in. (The `touch` stops make from regenerating the committed icon sprite, which needs network access.)
+Or a single binary (needs Go and [Bun](https://bun.sh)): `touch static/admin/assets/static/icons.svg && make dist` builds `./listmonk` with the admin assets packed in. (The `touch` stops make from regenerating the committed icon sprite, which needs network access.) Install with `./listmonk --new-config`, edit `config.toml`, `./listmonk --install`, then `./listmonk`.
 
-### New install
-
-Use the image in upstream's [docker-compose.yml](docker-compose.yml) by changing `image: listmonk/listmonk:latest` to `image: listmonk-brands`, then `docker compose up -d`. Its start command installs the database on first start and runs any upgrades on later ones. With the binary: `./listmonk --new-config`, edit `config.toml`, `./listmonk --install`, then `./listmonk`.
-
-A default brand is created from the site's root URL, logo and From address.
-
-### Upgrading an existing listmonk install
-
-Upgrading from stock listmonk (v7, or an older version: upstream's own migrations run first) keeps everything: subscribers, lists, campaigns, templates, tracking data and users. It creates the default brand from your current settings, assigns every list to it and makes every template shared.
-
-**The upgrade is one-way.** After it there's no supported way back to stock listmonk, so back up first.
-
-1. Back up the database: `pg_dump -Fc -U listmonk listmonk > listmonk-before-brands.dump`
-2. Stop listmonk.
-3. Run the upgrade with the fork:
-   - Docker: change the app's `image:` to `listmonk-brands`, then `docker compose run --rm app ./listmonk --upgrade --yes --config ''`
-   - Binary: `./listmonk --upgrade --yes`
-4. Start it again: `docker compose up -d`, or `./listmonk`.
-
-You can run `--upgrade` more than once; it skips migrations that already ran. This version is a v7 beta, and like upstream's beta builds it also runs any pending migrations each time it starts.
-
-To restore the backup into an empty database: `pg_restore -d listmonk listmonk-before-brands.dump`, then go back to the old version.
+`release-image.sh` builds the image for amd64 and arm64, scans it with trivy and pushes it to Docker Hub (`IMAGE=you/name ./release-image.sh 1` for your own repository).
 
 ### After installing or upgrading
 
@@ -88,7 +105,7 @@ To restore the backup into an empty database: `pg_restore -d listmonk listmonk-b
 
 ### Upgrading the fork later
 
-Pull and rebuild, then repeat the upgrade steps above (back up, `--upgrade`, start). `deploy.sh` does all of this for a Docker Swarm service.
+Back up the database, change the image to the new release tag (or pull `latest`), and `docker compose pull app && docker compose up -d`. With the binary: back up, stop, `./listmonk --upgrade --yes`, start. `deploy.sh` does all of this for a Docker Swarm service.
 
 ### Deploying with `deploy.sh`
 
