@@ -191,7 +191,7 @@ func (a *App) MergeTag(c *echo.Context) error {
 func (a *App) GetSubscriberTags(c *echo.Context) error {
 	u := auth.GetUser(c)
 	id := getID(c)
-	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, []int{id}); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, []int{id}, false); err != nil {
 		return err
 	}
 
@@ -216,7 +216,7 @@ func (a *App) ManageSubscriberTags(c *echo.Context) error {
 	if len(req.SubscriberIDs) == 0 {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("globals.messages.invalidID"))
 	}
-	if err := a.hasSubPerm(auth.GetUser(c), auth.PermTypeManage, req.SubscriberIDs); err != nil {
+	if err := a.hasSubPerm(auth.GetUser(c), auth.PermTypeManage, req.SubscriberIDs, false); err != nil {
 		return err
 	}
 

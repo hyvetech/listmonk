@@ -262,6 +262,7 @@ test.describe('Users, roles & login', () => {
     // fork: the form reloads after saving; wait for it, or the next goto
     // races the reload and is aborted.
     await Promise.all([
+      page.waitForEvent('load'),
       page.waitForResponse((r) => /\/api\/users\/\d+/.test(r.url()) && r.request().method() === 'PUT'),
       page.waitForEvent('load'),
       page.getByTestId('btn-save').click(),

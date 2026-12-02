@@ -77,8 +77,8 @@ func (a *App) ViewSequenceReport(c *echo.Context) error {
 		adminView: newAdminView(c, seq.Name, "", "automations.sequences"),
 		Sequence:  seq,
 		Report:    rep,
-		FromInput: from.Format("2006-01-02T15:04"),
-		ToInput:   to.Format("2006-01-02T15:04"),
+		FromInput: from.Format(time.RFC3339),
+		ToInput:   to.Format(time.RFC3339),
 		Interval:  interval,
 		Unique:    a.cfg.Privacy.IndividualTracking,
 	})
@@ -96,7 +96,7 @@ func (a *App) GetSubscriberAutomations(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("brands.errBrandRequired"))
 	}
 	id := getID(c)
-	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, []int{id}); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, []int{id}, false); err != nil {
 		return err
 	}
 	out, err := reports.Subscriber(c.Request().Context(), a.db, u.BrandID(), id)
@@ -136,7 +136,7 @@ func (a *App) GetSubscriberEvents(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("brands.errBrandRequired"))
 	}
 	id := getID(c)
-	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, []int{id}); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, []int{id}, false); err != nil {
 		return err
 	}
 	before, _ := strconv.ParseInt(c.QueryParam("before"), 10, 64)
@@ -233,8 +233,8 @@ func (a *App) ViewFunnel(c *echo.Context) error {
 	v := funnelView{
 		adminView:  newAdminView(c, a.i18n.T("funnel.report"), "", "automations.funnel"),
 		Stages:     c.QueryParam("stages"),
-		FromInput:  from.Format("2006-01-02T15:04"),
-		ToInput:    to.Format("2006-01-02T15:04"),
+		FromInput:  from.Format(time.RFC3339),
+		ToInput:    to.Format(time.RFC3339),
 		StageTypes: reports.StageTypes,
 	}
 	if u := auth.GetUser(c); u.BrandScoped() && v.Stages != "" {

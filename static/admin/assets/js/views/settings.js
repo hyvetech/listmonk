@@ -106,6 +106,12 @@ function component(settings, userRoles, listRoles) {
 
     init() {
       this.$nextTick(() => this.buildSearchIndex());
+      this.$watch("form['security.oidc'].enabled", (enabled) => {
+        if (enabled && !this.form['security.oidc'].redirect_url) {
+          // fork: /auth/oidc is served on the admin URL.
+          this.form['security.oidc'].redirect_url = `${(this.form['app.admin_url'] || this.form['app.root_url']).replace(/\/+$/, '')}/auth/oidc`;
+        }
+      });
     },
 
     // ===============
@@ -194,7 +200,7 @@ function component(settings, userRoles, listRoles) {
     // Getters / setters.
     get isURLOk() {
       try {
-        const url = new URL(config.root_url);
+        const url = new URL(this.form['security.oidc'].redirect_url);
         return url.hostname !== 'localhost' && url.hostname !== '127.0.0.1';
       } catch (e) {
         return false;
@@ -246,10 +252,10 @@ function component(settings, userRoles, listRoles) {
 
     onS3URLChange() {
       // Don't touch a custom non-AWS URL.
-      if (this.form['upload.s3.url'] !== '' && !this.form['upload.s3.url'].match(/amazonaws\.com/)) {
+      if (this.form['upload.s3'].url !== '' && !this.form['upload.s3'].url.match(/amazonaws\.com/)) {
         return;
       }
-      this.form['upload.s3.url'] = `https://s3.${this.form['upload.s3.aws_default_region']}.amazonaws.com`;
+      this.form['upload.s3'].url = `https://s3.${this.form['upload.s3'].aws_default_region}.amazonaws.com`;
     },
 
     // ===============
@@ -350,6 +356,27 @@ function component(settings, userRoles, listRoles) {
     // ===============
     // Submit.
     async onSubmit() {
+      // Jump to the first invalid control if there's one.
+      const invalid = Array.from(this.$root.elements).find((el) => el.willValidate && !el.validity.valid);
+      if (invalid) {
+        this.clearSearch();
+        const panel = invalid.closest('[role="tabpanel"]');
+        const index = tabPanels.indexOf(panel);
+        if (index !== -1) {
+          this.$refs.tabs.activeIndex = index;
+        }
+
+        for (let el = invalid.parentElement; el && el !== this.$root; el = el.parentElement) {
+          if (el.tagName === 'DETAILS') {
+            el.open = true;
+          }
+        }
+
+        await this.$nextTick();
+        invalid.reportValidity();
+        return;
+      }
+
       const form = JSON.parse(JSON.stringify(this.form));
       let dummy = '';
 
@@ -375,20 +402,9 @@ function component(settings, userRoles, listRoles) {
         }
       }
 
-      // Standalone secrets.
-      const secrets = [
-        ['upload.s3.aws_secret_access_key', form, 's3'],
-        ['bounce.sendgrid_key', form, 'sendgrid'],
-      ];
-      secrets.forEach(([key, obj, name]) => {
-        if (isDummy(obj[key])) {
-          obj[key] = '';
-        } else if (hasDummy(obj[key])) {
-          dummy = name;
-        }
-      });
-
       const nested = [
+        [form['upload.s3'], 'aws_secret_access_key', 's3'],
+        [form['bounce.sendgrid'], 'key', 'sendgrid'],
         [form['bounce.azure'], 'shared_secret', 'azure shared secret'],
         [form['security.captcha'].hcaptcha, 'secret', 'captcha'],
         [form['security.oidc'], 'client_secret', 'oidc'],
@@ -445,16 +461,20 @@ function component(settings, userRoles, listRoles) {
       this._awaitRestart();
     },
 
-    // The settings save request returns instantly, and the the backend thjen restarts.
-    // Poll the health endpoint  until its back.
+    // The settings save request returns instantly, but the backend restarts after
+    // that. Poll for completeion and then refresh the settings on the form.
     _awaitRestart() {
       this.isRestarting = true;
       const poll = setInterval(() => {
-        fetch(`${urls.api}/health`).then((r) => {
+        fetch(`${urls.api}/health`).then(async (r) => {
           if (r.ok) {
             clearInterval(poll);
-            this.isRestarting = false;
-            u.toast(i18n.ts('globals.messages.updated', { name: i18n.t('globals.terms.settings') }), 'success');
+            try {
+              this.form = normalize(await api('settings', '/settings'));
+              u.toast(i18n.ts('globals.messages.updated', { name: i18n.t('globals.terms.settings') }), 'success');
+            } finally {
+              this.isRestarting = false;
+            }
           }
         }).catch(() => { });
       }, 500);

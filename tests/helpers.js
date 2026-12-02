@@ -1,4 +1,5 @@
 import { execSync, execFileSync, spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { openSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect } from '@playwright/test';
@@ -37,12 +38,12 @@ export async function confirm(page) {
   await page.locator('dialog[open] [data-confirm-ok]').click();
 }
 
-// Pick a list by name in an <ot-taginput> list selector. Filling the input
-// matches a datalist option, which the component turns into a tag/badge.
+// Pick a list by name from the <ot-taginput> autocomplete suggestions.
 export async function selectList(scope, name) {
   const input = scope.locator('ot-taginput input');
   await input.click();
   await input.fill(name);
+  await scope.getByRole('option', { name, exact: true }).click();
   await expect(scope.locator('ot-taginput .badge').filter({ hasText: name })).toBeVisible();
 }
 
@@ -73,6 +74,17 @@ export async function getMail() {
   return (await response.json()).items;
 }
 
+// mailHeader returns a header of a MailHog message from its raw source, or
+// undefined. MailHog's parsed headers drop a header folded right after its
+// colon, as smtppool (v2.3.2) folds long ones such as a signed
+// List-Unsubscribe URL.
+export function mailHeader(m, name) {
+  const head = m.Raw.Data.split(/\r?\n\r?\n/, 1)[0].replace(/\r?\n[ \t]+/g, ' ');
+  const prefix = `${name.toLowerCase()}:`;
+  const line = head.split(/\r?\n/).find((l) => l.toLowerCase().startsWith(prefix));
+  return line === undefined ? undefined : line.slice(prefix.length).trim();
+}
+
 // Run a SQL statement against the listmonk DB. Credentials come from the
 // LISTMONK_db__* env, falling back to config.toml defaults.
 export function psql(sql) {
@@ -90,6 +102,49 @@ export function psql(sql) {
   } else {
     execFileSync('psql', args, options);
   }
+}
+
+// fork: psqlValue runs a query and returns its single value as text.
+export function psqlValue(sql) {
+  const args = [
+    '-h', process.env.LISTMONK_db__host || 'localhost',
+    '-p', process.env.LISTMONK_db__port || '5432',
+    '-U', process.env.LISTMONK_db__user || 'listmonk',
+    '-d', process.env.LISTMONK_db__database || 'listmonk',
+    '-v', 'ON_ERROR_STOP=1', '-tA', '-c', sql,
+  ];
+  const env = { ...process.env, PGPASSWORD: process.env.LISTMONK_db__password || 'listmonk' };
+  const options = { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] };
+  const out = process.env.PSQL_CONTAINER
+    ? execFileSync('docker', ['exec', '-e', 'PGPASSWORD', process.env.PSQL_CONTAINER, 'psql', ...args], options)
+    : execFileSync('psql', args, options);
+  return out.trim();
+}
+
+// fork: signedURL signs a subscriber link (unsubscribe, opt-in, campaign
+// view, preferences) as listmonk's internal/urlsign does, with the
+// install's secret key, so specs can open these pages on any brand host
+// without fishing the link out of an e-mail. auth=true signs an e-mailed
+// management link (export, wipe, preferences), valid for an hour.
+// url is a path (on LISTMONK_URL) or a full URL; the result keeps that form.
+export function signedURL(url, { auth = false } = {}) {
+  const key = Buffer.from(psqlValue("SELECT value#>>'{}' FROM settings WHERE key = 'internal.secret_key'"), 'hex');
+  const u = new URL(url, BASE_URL);
+  const q = u.searchParams;
+  q.delete('auth');
+  q.delete('sig');
+  if (auth) q.set('auth', '1');
+  q.set('exp', String(auth ? Math.floor(Date.now() / 1000) + 3600 : 0));
+
+  // Go's url.Values.Encode(): the signed keys in sorted order.
+  const signed = new URLSearchParams();
+  for (const k of ['auth', 'exp', 'l', 'manage']) {
+    for (const v of q.getAll(k)) signed.append(k, v);
+  }
+  const mac = createHmac('sha256', key).update(`listmonk-url-v2\n${u.pathname}?${signed.toString()}`).digest('base64url');
+  q.set('sig', mac);
+
+  return /^https?:/.test(url) ? u.toString() : `${u.pathname}${u.search}`;
 }
 
 // Point listmonk's SMTP config at MailHog on the freshly installed DB.
@@ -120,10 +175,15 @@ function configureBounces() {
 // Wipe and reinstall the DB by restarting listmonk, then refresh the login
 // session (a reinstall clears the DB-backed session). The schema can't be
 // reinstalled under a running server, so the process is killed and relaunched.
-export async function resetDB(browser, { bounces = false, brandFrom = [] } = {}) {
+export async function resetDB(browser, { bounces = false, brandFrom = [], publicAPI = false } = {}) {
   try { execSync('pkill -9 listmonk', { stdio: 'ignore' }); } catch { /* none running */ }
   execFileSync('./listmonk', ['--config', CONFIG, '--install', '--yes'], { cwd: ROOT, env: ENV, stdio: 'inherit' });
   configureSMTP();
+  // Fork specs that subscribe through POST /api/public/subscription, off by
+  // default since beta.3 (read at boot).
+  if (publicAPI) {
+    psql(`UPDATE settings SET value = 'true' WHERE key = 'app.enable_public_subscription_api';`);
+  }
   if (bounces) {
     configureBounces();
   }

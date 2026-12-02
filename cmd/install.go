@@ -135,6 +135,12 @@ func installSchema(curVer string, db *sqlx.DB, fs stuffbin.FileSystem) error {
 		return err
 	}
 
+	// Generate the installation's secret key.
+	if _, err := db.Exec(`UPDATE settings SET value = TO_JSONB(ENCODE(GEN_RANDOM_BYTES(32), 'hex'))
+		WHERE key = 'internal.secret_key'`); err != nil {
+		return err
+	}
+
 	// Insert the current migration version.
 	return recordMigrationVersion(curVer, db)
 }
@@ -182,7 +188,7 @@ func installSubs(defListID, optinListID int, q *models.Queries) {
 		`{"type": "known", "good": true, "city": "Bengaluru"}`,
 		pq.Int64Array{int64(defListID)},
 		models.SubscriptionStatusUnconfirmed,
-		true, true); err != nil {
+		true, true, nil); err != nil {
 		lo.Fatalf("Error creating subscriber: %v", err)
 	}
 	if _, err := q.UpsertSubscriber.Exec(
@@ -192,7 +198,7 @@ func installSubs(defListID, optinListID int, q *models.Queries) {
 		`{"type": "unknown", "good": true, "city": "Bengaluru"}`,
 		pq.Int64Array{int64(optinListID)},
 		models.SubscriptionStatusUnconfirmed,
-		true, true); err != nil {
+		true, true, nil); err != nil {
 		lo.Fatalf("error creating subscriber: %v", err)
 	}
 }

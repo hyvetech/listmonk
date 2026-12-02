@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
-import { resetDB } from '../helpers.js';
+import { resetDB, psql } from '../helpers.js';
 
 // Screenshots of the fork's features for the README, taken on sample data:
 //   SCREENSHOTS=1 npx playwright test screenshots
@@ -128,11 +128,37 @@ test.describe('README screenshots', () => {
     await data(await acme.put('/api/subscribers/tags', { ids: [s.subs[0].id], action: 'add', target_tag_ids: [s.tags.Customer.id] }));
     await expect.poll(async () => (await data(await acme.get(`/api/subscribers/${s.subs[0].id}/automations`))).rule_runs.length,
       { timeout: 120000, intervals: [2000] }).toBeGreaterThan(1);
+
+    // A sent broadcast, for the dashboard's tables.
+    const camp = await data(await acme.post('/api/campaigns', {
+      name: 'November newsletter', subject: 'New single-origin beans', lists: [s.list.id],
+      from_email: 'Acme Coffee <hello@acme.example>', content_type: 'richtext', messenger: 'email', type: 'regular',
+      body: '<p>Hi {{ .Subscriber.FirstName }}, our new beans are in.</p>',
+    }));
+    await data(await acme.put(`/api/campaigns/${camp.id}/status`, { status: 'running' }));
+    await expect.poll(async () => (await data(await acme.get(`/api/campaigns/${camp.id}`))).status, { timeout: 60000 }).toBe('finished');
+
+    // Sample history for the dashboard's 30 days: sends, opens and clicks
+    // per day (a sample install has none), and a few new subscribers.
+    psql(`INSERT INTO fork_send_counts (hour, brand_id, kind, sent, last_sent_at)
+        SELECT DATE_TRUNC('hour', NOW() - MAKE_INTERVAL(days => d, hours => 3)), ${s.acme.id}, k,
+               CASE WHEN k = 'broadcast' THEN (CASE WHEN d % 7 = 2 THEN 420 + d * 3 ELSE 0 END) ELSE 18 + (d * 7) % 23 END,
+               NOW() - MAKE_INTERVAL(days => d, hours => 3)
+        FROM GENERATE_SERIES(1, 29) d, (VALUES ('broadcast'), ('sequence')) v(k)
+        ON CONFLICT DO NOTHING;
+      INSERT INTO fork_event_counts (hour, brand_id, kind, n)
+        SELECT DATE_TRUNC('hour', NOW() - MAKE_INTERVAL(days => d, hours => 2)), ${s.acme.id}, k,
+               CASE k WHEN 'opens' THEN 90 + (d * 13) % 60 WHEN 'unique_opens' THEN 60 + (d * 11) % 40 ELSE 6 + (d * 5) % 9 END
+        FROM GENERATE_SERIES(1, 29) d, (VALUES ('opens'), ('unique_opens'), ('clicks')) v(k)
+        ON CONFLICT DO NOTHING;`);
   });
 
   test.beforeEach(async ({ page }) => {
     if (s.acme) {
-      await page.context().addCookies([{ name: 'lm_brand', value: String(s.acme.id), url: BASE }]);
+      // The brand, and the browser's time zone (or the dashboard reloads once).
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      await page.context().addCookies([{ name: 'lm_brand', value: String(s.acme.id), url: BASE },
+        { name: 'lm_tz', value: encodeURIComponent(tz), url: BASE }]);
     }
   });
 
@@ -169,8 +195,22 @@ test.describe('README screenshots', () => {
       await page.goto(`/admin/settings/brands/${s.north.id}`);
       await shot(page, dir, 'brand');
 
-      await page.goto('/admin');
+      await page.goto('/admin?range=30d');
+      await page.locator('#chart-dash').waitFor();
       await shot(page, dir, 'dashboard');
+
+      await page.goto('/admin/automations?range=30d');
+      await shot(page, dir, 'automations');
+
+      // The collapsed sidebar, slid out over the dashboard.
+      await page.evaluate(() => localStorage.setItem('lm_sidebar', 'collapsed'));
+      await page.goto('/admin?range=30d');
+      await page.locator('#chart-dash').waitFor();
+      await shot(page, dir, 'sidebar-collapsed');
+      await page.locator('aside[data-sidebar] nav').hover();
+      await page.waitForTimeout(600);
+      await shot(page, dir, 'sidebar-slid-out');
+      await page.evaluate(() => localStorage.removeItem('lm_sidebar'));
     });
   }
 });

@@ -112,6 +112,34 @@ test('shows the seeded campaign and previews it from the listing', async ({ page
   await expect(page.locator('.preview-modal iframe')).not.toHaveAttribute('src');
 });
 
+test('opens existing campaigns on View and preserves explicit editor tabs', async ({ page }) => {
+  const c = await create(page, { name: 'View newsletter', tags: ['news'], lists: [1, 2] });
+  await page.goto(CAMPAIGNS);
+  await row(page, c.name).getByRole('link', { name: c.name, exact: true }).click();
+  await expect(tab(page, 'View')).toHaveAttribute('aria-selected', 'true');
+  const view = page.getByRole('tabpanel');
+  await expect(view).toContainText(c.subject);
+  await expect(view).toContainText(c.from_email);
+  await expect(view.getByRole('button', { name: 'ID', exact: true })).toContainText(String(c.id));
+  await expect(view.getByRole('button', { name: 'UUID', exact: true })).toContainText(c.uuid);
+  await expect(view.getByRole('link', { name: 'Default list', exact: true })).toHaveAttribute('href', '/admin/lists/1');
+  await expect(view.getByRole('link', { name: 'Opt-in list', exact: true })).toHaveAttribute('href', '/admin/lists/2');
+  await expect(view.getByRole('link', { name: '#news', exact: true })).toHaveAttribute('href', `${CAMPAIGNS}?tag=news`);
+  await expect(page.getByLabel('Name', { exact: true })).toBeHidden();
+
+  await tab(page, 'Campaign').click();
+  await expect(page.getByLabel('Name', { exact: true })).toHaveValue(c.name);
+  await page.reload();
+  await expect(tab(page, 'Campaign')).toHaveAttribute('aria-selected', 'true');
+  await tab(page, 'View').click();
+  await page.reload();
+  await expect(tab(page, 'View')).toHaveAttribute('aria-selected', 'true');
+  await page.goto(`${CAMPAIGNS}/${c.id}#tab=content`);
+  await expect(tab(page, 'Content')).toHaveAttribute('aria-selected', 'true');
+  await editorReady(page);
+  await preview(page, rendered);
+});
+
 for (const format of ['richtext', 'html', 'markdown', 'plain', 'visual']) {
   for (const lists of [['Default list'], ['Default list', 'Opt-in list']]) {
     test(`creates, edits and previews ${format} with ${lists.length} list(s)`, async ({ page }) => {
@@ -156,12 +184,13 @@ for (const format of ['richtext', 'html', 'markdown', 'plain', 'visual']) {
 test('edits metadata, schedules in local time, unschedules and clears the schedule', async ({ page }) => {
   const c = await create(page, { lists: [2], tags: ['old'] });
   await page.goto(`${CAMPAIGNS}/${c.id}`);
+  await tab(page, 'Campaign').click();
   await page.getByLabel('Name', { exact: true }).fill('Scheduled newsletter');
   await page.getByLabel('Subject', { exact: true }).fill('Updated subject');
   await page.locator('input[name="from_email"]').fill('New <new@example.com>');
   const listField = page.locator('fieldset').filter({ has: page.locator('#campaign-lists') });
   await listField.locator('.badge').hover();
-  await button(listField, 'Remove Opt-in list').click();
+  await listField.getByRole('button', { name: /^Remove .*Opt-in list$/ }).click();
   await selectList(listField, 'Default list');
   const tags = page.getByPlaceholder('Tags', { exact: true });
   await tags.press('Backspace');
@@ -189,6 +218,7 @@ test('edits metadata, schedules in local time, unschedules and clears the schedu
   expect(new Date(saved.send_at).toISOString()).toBe(iso);
   expect(saved.lists.map((l) => l.id)).toEqual([1]);
   await page.goto(`${CAMPAIGNS}/${c.id}`);
+  await tab(page, 'Campaign').click();
   await expect(page.locator('input[name="send_at"]')).toHaveValue(when);
   await button(page, 'Unschedule').click();
   await confirm(page);
@@ -384,16 +414,18 @@ test('sorts campaigns by name in both directions', async ({ page }) => {
   await expectCampaignSort(page, 'name', 'desc', ['Sort Charlie', 'Sort Bravo', 'Sort Alpha']);
 });
 
-for (const { field, label, names } of [
+// Upstream's beta.3 column (9ba00c5f) sorts by one timestamp at a time,
+// Created by default, with no combined "All" view; its tests weren't
+// updated with it. Fork: rewritten for that column.
+for (const { field, col = field, label, names } of [
   { field: 'created_at', label: 'Created', names: ['Sort Charlie', 'Sort Alpha', 'Sort Bravo'] },
   { field: 'started_at', label: 'Started', names: ['Sort Bravo', 'Sort Charlie', 'Sort Alpha'] },
-  { field: 'updated_at', label: 'Ended', names: ['Sort Bravo', 'Sort Alpha', 'Sort Charlie'] },
+  { field: 'updated_at', label: 'Updated', names: ['Sort Bravo', 'Sort Alpha', 'Sort Charlie'] },
+  { field: 'ended_at', col: 'updated_at', label: 'Ended', names: ['Sort Bravo', 'Sort Alpha', 'Sort Charlie'] },
   { field: 'send_at', label: 'Scheduled', names: ['Sort Alpha', 'Sort Charlie', 'Sort Bravo'] },
 ]) {
   test(`sorts campaigns by ${label} through the timestamp dropdown`, async ({ page }) => {
     const fixtures = await createSortableCampaigns(page);
-    await page.goto(sortURL());
-    const defaultCells = await rows(page).locator('td.timestamp').allTextContents();
     await page.goto(sortURL({ page: '2' }));
 
     await selectTimestamp(page, label);
@@ -402,12 +434,11 @@ for (const { field, label, names } of [
     await expect(timestampHeading(page)).toHaveAttribute('data-sorted', 'asc');
     for (const fixture of fixtures) {
       const cell = row(page, fixture.name).locator('td.timestamp');
-      const date = new Date(`${fixture[field]}T12:00:00Z`);
+      const date = new Date(`${fixture[col]}T12:00:00Z`);
       const month = date.toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' });
       await expect(cell).toHaveAttribute('data-label', label);
       await expect(cell).toContainText(`${date.getUTCDate()} ${month} ${date.getUTCFullYear()}`);
       await expect(cell.locator('span')).toHaveCount(1);
-      await expect(cell.locator('span')).not.toHaveAttribute('title', /Created:|Started:|Ended:|Scheduled:/);
     }
 
     // Re-selecting the option and clicking its heading both toggle direction.
@@ -419,33 +450,29 @@ for (const { field, label, names } of [
     await page.reload();
     await expect(timestampHeading(page)).toHaveText(label);
 
-    await page.goto(sortURL({ order_by: field, order: 'asc', page: '2' }));
-    await selectTimestamp(page, 'All');
-    await expect(page).toHaveURL((url) =>
-      Object.entries(sortFilters).every(([key, value]) => url.searchParams.get(key) === value)
-        && ['order_by', 'order', 'page'].every((key) => !url.searchParams.has(key)));
-    await expect(timestampHeading(page)).toHaveText('Timestamps');
-    await expect(campaignNames(page)).toHaveText(['Sort Bravo', 'Sort Alpha', 'Sort Charlie']);
-    await expect(rows(page).locator('td.timestamp')).toHaveText(defaultCells.map((text) => text.trim()));
-    await expect(rows(page).locator('td.timestamp > span').first()).toHaveAttribute('title', /Created:.*\nScheduled:.*\nStarted:.*\nEnded:/);
+    // Without a sort the column shows Created.
+    await page.goto(sortURL());
+    await expect(timestampHeading(page)).toHaveText('Created');
+    await expect(rows(page).locator('td.timestamp').first()).toHaveAttribute('data-label', 'Created');
   });
 }
 
-test('shows missing campaign timestamps as a dash and restores the default view', async ({ page }) => {
+test('shows missing campaign timestamps as a dash', async ({ page }) => {
   const c = await create(page, { name: 'Unsent campaign' });
   await page.goto(`${CAMPAIGNS}?query=Unsent`);
   const cell = row(page, c.name).locator('td.timestamp');
-  const defaultText = await cell.textContent();
+  await expect(timestampHeading(page)).toHaveText('Created');
+  await expect(cell.locator('span')).toBeVisible();
   for (const label of ['Started', 'Ended', 'Scheduled']) {
     await selectTimestamp(page, label);
     await expect(timestampHeading(page)).toHaveText(label);
     await expect(cell).toHaveText('—');
   }
-  await selectTimestamp(page, 'Created');
-  await expect(cell.locator('span')).toBeVisible();
-  await selectTimestamp(page, 'All');
-  await expect(timestampHeading(page)).toHaveText('Timestamps');
-  await expect(cell).toHaveText(defaultText.trim());
+  for (const label of ['Created', 'Updated']) {
+    await selectTimestamp(page, label);
+    await expect(timestampHeading(page)).toHaveText(label);
+    await expect(cell.locator('span')).toBeVisible();
+  }
 });
 
 for (const { label, all, filter, unrelated } of [
@@ -546,6 +573,8 @@ test('uploads an attachment, persists it and delivers it when starting from the 
   await picker.locator('input[type="file"]').setInputFiles({ name: 'campaign-example.json', mimeType: 'application/json', buffer: Buffer.from('{"hello":"attachment"}') });
   await picker.locator('button[type="submit"]').filter({ hasText: 'Upload' }).click();
   await picker.locator('a.thumb').and(picker.getByTitle('campaign-example.json', { exact: true })).click();
+  await expect(picker.locator('.media-preview .ext')).toHaveText('JSON');
+  await button(picker.locator('.media-preview'), 'Insert').click();
   await expect(page.locator('.media-picker-modal')).not.toBeVisible();
   await save(page, c.id);
   await page.reload();
@@ -560,6 +589,7 @@ test('uploads an attachment, persists it and delivers it when starting from the 
   await page.reload();
   await expect(row(page, c.name)).toContainText('Finished');
   await page.goto(`${CAMPAIGNS}/${c.id}`);
+  await tab(page, 'Campaign').click();
   await expect(page.getByLabel('Name', { exact: true })).toBeDisabled();
   await expect(button(page, 'Start campaign')).toHaveCount(0);
   await tab(page, 'Archive').click();
@@ -575,12 +605,14 @@ test('uploads an attachment, persists it and delivers it when starting from the 
 
 test('starts, pauses, resumes and cancels from the listing', async ({ page }) => {
   // Keep sending long enough to change status at the default rate of 10 messages/s.
+  // fork: 1,500 subscribers (inserted directly) instead of 150 through the API:
+  // in the Docker dev container the four steps take long enough for 150 to
+  // finish sending first, and the listing's reload then interrupts the test.
   const list = await data(await page.request.post('/api/lists', { data: { name: 'Slow audience', type: 'private', optin: 'single' } }));
-  for (let i = 0; i < 150; i += 1) {
-    await data(await page.request.post('/api/subscribers', { data: {
-      email: `lifecycle-${i}@example.com`, name: `Reader ${i}`, status: 'enabled', lists: [list.id],
-    } }));
-  }
+  psql(`INSERT INTO subscribers (uuid, email, name, status)
+      SELECT GEN_RANDOM_UUID(), 'lifecycle-' || i || '@example.com', 'Reader ' || i, 'enabled' FROM GENERATE_SERIES(1, 1500) i;
+    INSERT INTO subscriber_lists (subscriber_id, list_id, status)
+      SELECT id, ${list.id}, 'confirmed' FROM subscribers WHERE email LIKE 'lifecycle-%@example.com';`);
   const c = await create(page, { lists: [list.id] });
   await page.goto(CAMPAIGNS);
   for (const [action, status] of [['Start campaign', 'running'], ['Pause', 'paused'], ['Send', 'running'], ['Cancel', 'cancelled']]) {
@@ -607,7 +639,10 @@ for (const format of ['richtext', 'visual']) {
         await button(page, 'Image').click();
         const dialog = page.locator('richtext-editor dialog[open]');
         await button(dialog, 'Media').click();
-        await page.frameLocator('.media-picker-modal iframe').getByRole('link', { name: media.filename, exact: true }).click();
+        const picker = page.frameLocator('.media-picker-modal iframe');
+        await picker.getByRole('link', { name: media.filename, exact: true }).click();
+        await expect(picker.locator('.media-preview img')).toHaveAttribute('src', media.url);
+        await button(picker.locator('.media-preview'), 'Insert').click();
         await expect(dialog.locator('input[name="src"]')).toHaveValue(media.url);
         await dialog.getByRole('checkbox', { name: 'Embed', exact: true }).setChecked(embed);
         await button(dialog, 'Insert').click();

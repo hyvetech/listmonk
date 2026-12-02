@@ -59,4 +59,38 @@ test.describe('Automations', () => {
     await expect(page.getByTestId('automation-off')).toHaveCount(0);
     await expect(page.getByTestId('automation-status')).toContainText('Last ran');
   });
+
+  // Fork: the overview: range picker, headline numbers, the sequences with
+  // their step bars, what's due, the rules and recent activity.
+  test('shows the sequences, rules and activity for the picked range', async ({ page }) => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    await page.context().addCookies([{ name: 'lm_tz', value: encodeURIComponent(tz), url: process.env.LISTMONK_URL || 'http://localhost:9000' }]);
+    const brand = (await (await page.request.get('/api/brands')).json()).data[0];
+    const headers = { 'X-Listmonk-Brand': String(brand.id) };
+    const post = async (url, body) => {
+      const res = await page.request.post(url, { headers, data: body });
+      expect(res.ok(), await res.text()).toBeTruthy();
+      return (await res.json()).data;
+    };
+    const list = (await (await page.request.get('/api/lists?minimal=true&per_page=all', { headers })).json()).data.results[0];
+    const seq = await post('/api/sequences', { name: 'Overview series', list_id: list.id, trigger: 'manual' });
+    await post(`/api/sequences/${seq.id}/steps`, { subject: 'First', delay_value: 1, delay_unit: 'days' });
+    await post(`/api/sequences/${seq.id}/steps`, { subject: 'Second', delay_value: 2, delay_unit: 'days' });
+
+    await page.goto('/admin/automations?range=7d');
+    await expect(page.getByTestId('dash-ranges').locator('[data-range="7d"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('tile-in-sequence-value')).toHaveText('0');
+    await expect(page.getByTestId('tile-entered-value')).toHaveText('0');
+    const row = page.getByTestId('auto-sequence').filter({ hasText: 'Overview series' });
+    await expect(row).toBeVisible();
+    await expect(row.locator('.step-bar')).toHaveCount(2);
+    await expect(row.getByRole('link', { name: 'Overview series' })).toHaveAttribute('href', new RegExp(`/admin/automations/sequences/${seq.id}/report$`));
+    await expect(page.getByTestId('upcoming-day')).toContainText('0');
+    await expect(page.getByTestId('auto-activity')).toBeVisible();
+
+    // The range is remembered.
+    await page.getByTestId('dash-ranges').locator('[data-range="30d"]').click();
+    await page.goto('/admin/automations');
+    await expect(page.getByTestId('dash-ranges').locator('[data-range="30d"]')).toHaveAttribute('aria-selected', 'true');
+  });
 });

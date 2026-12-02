@@ -1,8 +1,8 @@
 # listmonk with brands, tags, sequences and funnels
 
-A fork of [listmonk](https://github.com/knadh/listmonk) (v7.0.0-beta.1) for running e-mail for several unrelated businesses from one install. Each business is a **brand** with its own domain, branding, lists, tags, automations and reports, and nothing of one brand shows on another brand's domain, in its e-mails or in its admin views. It adds the automation listmonk doesn't have: subscriber tags, drip sequences, and rules that move subscribers between them.
+A fork of [listmonk](https://github.com/knadh/listmonk) (v7.0.0-beta.3) for running e-mail for several unrelated businesses from one install. Each business is a **brand** with its own domain, branding, lists, tags, automations and reports, and nothing of one brand shows on another brand's domain, in its e-mails or in its admin views. It adds the automation listmonk doesn't have: subscriber tags, drip sequences, and rules that move subscribers between them.
 
-<a href="https://www.hyvetech.com"><img src="docs/assets/hyvetech-mark.svg" width="20" height="20" alt="" align="absmiddle" /></a> Built by [Hyvetech](https://www.hyvetech.com). The upstream README follows below.
+<a href="https://www.hyvetech.com"><img src="docs/assets/hyvetech-mark.svg" width="20" height="20" alt="" align="absmiddle" /></a> Built by [hyvetech](https://www.hyvetech.com). The upstream README follows below.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/sequence-builder.png"><img src="docs/screenshots/sequence-builder.png" alt="Sequence builder"></picture>
 
@@ -12,9 +12,16 @@ A fork of [listmonk](https://github.com/knadh/listmonk) (v7.0.0-beta.1) for runn
 - **Subscriber tags**, per brand: added by hand, in bulk, by CSV import, through the API, by a hidden field on the signup form (only tags marked public), or by rules, link clicks and sequence steps. They're included in subscriber exports.
 - **Sequences** (autoresponders). Triggered on subscribe, on confirmation, by a tag or by hand, with entry and exit conditions, a goal, send windows with time zones, and per-step delays, conditions and actions. Each step's e-mail is an ordinary campaign, so it's edited in the campaign editor and its opens and clicks add up in the usual analytics. A worker inside listmonk enrolls and sends through the normal pipeline (rendering, SMTP routing, rate limits, tracking), with crash-safe, at-most-once sending.
 - **Rules and conditions.** Rules fire on subscriber events (subscribed, tag added, link clicked, sequence completed, ...) and add or remove tags, enroll in or stop sequences, and add to or remove from lists. One condition language (tags, lists, attributes, clicks, opens, sequences, subscription age) is used everywhere, compiled to SQL. Loops are detected when a rule is saved, and there's a "test against a subscriber" tool.
+- **Dashboard.** One range picker (today, 7, 30 or 90 days, 12 months, all time, or custom dates) drives the headline numbers, each compared with the previous period: e-mails sent (broadcasts and sequence e-mails), delivered, bounce and complaint rates (coloured against Amazon SES's limits), open rate (approximate) and net subscriber growth. A chart with tabs for sends, opens, bounces, subscribers and clicks; per-sequence and per-broadcast numbers for the range; a sending-health panel (automation worker, last e-mail, overdue and failed sequence e-mails, paused campaigns, server load) and the server's uptime, memory and CPU. Campaigns tagged `hidden` stay out of the campaign list until you filter by that tag or show all types.
+- **Automations overview.** Like Kit's and ActiveCampaign's: the same range picker, subscribers in sequences now, entered, sequence e-mails sent, conversions and rule runs; e-mails due in the next hour, day and week; every sequence with its completion and conversion rates, open rate and a bar per step showing where people drop off; the rules with their runs and failures; and recent activity.
+- **Collapsible sidebar.** Collapse the admin menu to an icon strip; sections pop their pages out beside it.
 - **Reports.** A per-step sequence funnel (sent, opens, clicks, unsubscribes, conversions), exits by reason, top links, funnel reports across lists, sequences and tags, a funnel map of how everything connects, and each subscriber's event history.
 
 <table>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/dashboard.png"><img src="docs/screenshots/dashboard.png" alt="Dashboard"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/automations.png"><img src="docs/screenshots/automations.png" alt="Automations overview"></picture></td>
+  </tr>
   <tr>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/sequences.png"><img src="docs/screenshots/sequences.png" alt="Sequences"></picture></td>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/sequence-report.png"><img src="docs/screenshots/sequence-report.png" alt="Sequence report"></picture></td>
@@ -43,7 +50,7 @@ Known limitations: subscribers are still one record per e-mail address, shared b
 
 The installation instructions further down are upstream's: their release downloads and Docker images (`listmonk/listmonk`) are stock listmonk, without these features. Use these instead.
 
-The fork's image is [`hyvetech/listmonk-brands`](https://hub.docker.com/r/hyvetech/listmonk-brands) on Docker Hub, for amd64 and arm64. Tags: `latest`, and one per release that never changes, e.g. `7.0.0-beta.1-brands.1` (the upstream version it's built on, then the fork's release number).
+The fork's image is [`hyvetech/listmonk-brands`](https://hub.docker.com/r/hyvetech/listmonk-brands) on Docker Hub, for amd64 and arm64. Tags: `latest`, and one per release that never changes, e.g. `7.0.0-beta.3-brands.1` (the upstream version it's built on, then the fork's release number).
 
 ### New install (Docker)
 
@@ -64,7 +71,7 @@ Upgrading from stock listmonk (v7, or an older version: upstream's own migration
 With upstream's docker-compose.yml:
 
 1. Back up the database: `docker compose exec -T db pg_dump -Fc -U listmonk listmonk > listmonk-before-brands.dump`
-2. In docker-compose.yml, change the app's `image: listmonk/listmonk:latest` to `image: hyvetech/listmonk-brands:7.0.0-beta.1-brands.1` (or the latest release tag).
+2. In docker-compose.yml, change the app's `image: listmonk/listmonk:latest` to `image: hyvetech/listmonk-brands:7.0.0-beta.3-brands.1` (or the latest release tag).
 3. `docker compose pull app && docker compose up -d`. The start command runs the upgrade before listmonk starts; `docker compose logs app` shows the migrations.
 
 With the binary: back up with `pg_dump`, stop listmonk, run the fork's `./listmonk --upgrade --yes`, then start it.
@@ -88,7 +95,7 @@ Docker image:
 ```shell
 git clone https://github.com/hyvetech/listmonk.git && cd listmonk
 docker build -f docker/Dockerfile.release \
-  --build-arg LISTMONK_VERSION=v7.0.0-beta.1 --build-arg LAST_COMMIT=$(git rev-parse --short HEAD) \
+  --build-arg LISTMONK_VERSION=v7.0.0-beta.3 --build-arg LAST_COMMIT=$(git rev-parse --short HEAD) \
   -t listmonk-brands .
 ```
 
@@ -102,6 +109,8 @@ Or a single binary (needs Go and [Bun](https://bun.sh)): `touch static/admin/ass
 - **Brands** (Settings → Brands): each brand's name, host (root URL), From addresses, logo, footer and default template. The page shows the DNS record each brand host needs. Brand hosts serve only that brand's public pages; unknown hosts get a 404.
 - **Individual tracking** (Settings → Privacy): needed for click- and open-based conditions, goals and rules.
 - Point your reverse proxy at listmonk for the admin host and every brand host, and keep the `Host` header.
+- **Signed links** (Settings → Security): upstream's signed, expiring subscriber links. New installs have them on; upgrades leave them off so links in e-mails you already sent keep working. Each brand's links are signed on its own host.
+- **OIDC redirect URL** (Settings → Security): defaults to the admin URL's `/auth/oidc`.
 
 ### Upgrading the fork later
 

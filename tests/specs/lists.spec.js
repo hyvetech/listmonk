@@ -118,7 +118,12 @@ test.describe('Lists', () => {
         tag: `tag${n}`,
         description: `desc${n}`,
       });
-      await withListAPI(page, 'PUT', () => page.getByTestId('btn-save').click());
+      // fork: the form reloads after saving; wait for it, or the next goto
+      // races the reload and is aborted.
+      await Promise.all([
+        page.waitForEvent('load'),
+        withListAPI(page, 'PUT', () => page.getByTestId('btn-save').click()),
+      ]);
     }
 
     // Confirm the edits on the listing.

@@ -1,41 +1,190 @@
 {{ define "admin-automations" -}}
 {{ template "admin-header" . }}
 {{- $d := .Data -}}
+{{- $a := $d.Auto -}}
+{{- $L := .L -}}
+{{- $seqURL := URI "/admin/automations/sequences" -}}
+{{- $ruleURL := URI "/admin/automations/rules" -}}
+{{- $subURL := URI "/admin/subscribers" -}}
 
+{{- /* fork: the Automations overview, like Kit's and ActiveCampaign's: the
+	worker's status, headline numbers for the picked range, what's due to
+	send, every sequence with its funnel, the rules, and recent activity
+	(cmd/fork_automation.go, internal/reports/automations.go). */}}
 <section class="automations">
-	<header class="row page-header">
-		<div class="col-12">
-			<h1 class="page-title">{{ .L.T "automation.title" }}</h1>
-		</div>
+	<header class="page-header dash-header">
+		<h1 class="page-title">{{ $L.T "automation.title" }}</h1>
+		{{ template "dash-range-picker" (dict "R" $a.Range "Ranges" $d.Ranges "L" $L) }}
 	</header>
 
 	{{- if $d.TrackingOff }}
-		<div role="alert" data-variant="warning" class="mb-4" data-testid="automation-tracking-off">{{ .L.T "automation.trackingOff" }}</div>
+		<div role="alert" data-variant="warning" class="mb-4" data-testid="automation-tracking-off">{{ $L.T "automation.trackingOff" }}</div>
 	{{- end }}
 	{{- if not $d.Enabled }}
-		<div role="alert" data-variant="warning" class="mb-4" data-testid="automation-off">{{ .L.T "automation.off" }}</div>
+		<div role="alert" data-variant="warning" class="mb-4" data-testid="automation-off">{{ $L.T "automation.off" }}</div>
 	{{- else if not $d.Running }}
-		<div role="alert" data-variant="danger" class="mb-4" data-testid="automation-failed">{{ .L.T "automation.failed" }}</div>
+		<div role="alert" data-variant="danger" class="mb-4" data-testid="automation-failed">{{ $L.T "automation.failed" }}</div>
 	{{- else if $d.Stale }}
-		<div role="alert" data-variant="danger" class="mb-4" data-testid="automation-stale">{{ .L.T "automation.stale" }}</div>
+		<div role="alert" data-variant="danger" class="mb-4" data-testid="automation-stale">{{ $L.T "automation.stale" }}</div>
 	{{- end }}
 
-	<div class="card page-content">
-		<dl data-testid="automation-status">
-			<dt>{{ .L.T "automation.collector" }}</dt>
-			<dd>
-				{{- if not $d.Running }}{{ .L.T "automation.stopped" }}
-				{{- else if not $d.LastRun.IsZero }}{{ .L.T "automation.lastRun" }} {{ NiceDate $d.LastRun true }}{{ end -}}
-			</dd>
-		</dl>
-		<ul class="automation-links" data-testid="automation-links">
-			<li><a href="{{ URI "/admin/automations/sequences" }}">{{ .L.T "sequences.sequences" }}</a></li>
-			<li><a href="{{ URI "/admin/automations/rules" }}">{{ .L.T "rules.rules" }}</a></li>
-			<li><a href="{{ URI "/admin/automations/funnel" }}">{{ .L.T "funnel.report" }}</a></li>
-			<li><a href="{{ URI "/admin/automations/funnel-map" }}">{{ .L.T "funnel.map" }}</a></li>
-		</ul>
+	<div class="vstack gap-6">
+		<div class="auto-status hstack gap-6 text-light" data-testid="automation-status">
+			<span>
+				{{ Icon "activity" }} {{ $L.T "automation.collector" }}:
+				<strong class="{{ if not $d.Running }}text-danger{{ else if $d.Stale }}text-danger{{ end }}">
+					{{- if not $d.Enabled }}{{ $L.T "automation.stopped" }}{{ else if not $d.Running }}{{ $L.T "dashboard.notStarted" }}{{ else if $d.Stale }}{{ $L.T "dashboard.stalled" }}{{ else }}{{ $L.T "dashboard.running" }}{{ end -}}
+				</strong>
+			</span>
+			{{- if not $d.LastRun.IsZero }}<span>{{ $L.T "automation.lastRun" }} {{ NiceDate $d.LastRun true }}</span>{{ end }}
+			<span>{{ $L.T "automation.tracking" }}: <strong class="{{ if $d.TrackingOff }}text-warning{{ end }}">{{ if $d.TrackingOff }}{{ $L.T "automation.trackingOffShort" }}{{ else }}{{ $L.T "automation.trackingOnShort" }}{{ end }}</strong></span>
+			{{- with .Fork.Alerts }}<span class="text-danger">{{ $L.T "dashboard.openAlerts" }}: {{ len . }}</span>{{ end }}
+			<span class="auto-links hstack gap-3" data-testid="automation-links">
+				<a href="{{ $seqURL }}">{{ $L.T "sequences.sequences" }}</a>
+				<a href="{{ $ruleURL }}">{{ $L.T "rules.rules" }}</a>
+				<a href="{{ URI "/admin/automations/funnel" }}">{{ $L.T "funnel.report" }}</a>
+				<a href="{{ URI "/admin/automations/funnel-map" }}">{{ $L.T "funnel.map" }}</a>
+			</span>
+		</div>
+
+		{{ template "dash-tiles" $d.Tiles }}
+
+		<section class="row">
+			<div class="col-9">
+				<article class="card float" data-testid="auto-sequences">
+					<div class="hstack justify-between">
+						<h5 class="title"><a href="{{ $seqURL }}" class="unstyled">{{ Icon "activity" }} {{ $L.T "sequences.sequences" }}</a></h5>
+						<a href="{{ $seqURL }}" class="button small outline">{{ $L.T "automation.allSequences" }}</a>
+					</div>
+					<div class="table-wrapper">
+						<table>
+							<thead>
+								<tr>
+									<th>{{ $L.T "globals.fields.name" }}</th>
+									<th class="align-right" title="{{ $L.T "automation.col.activeHint" }}">{{ $L.T "dashboard.seq.active" }}</th>
+									<th class="align-right">{{ $L.T "dashboard.seq.entered" }}</th>
+									<th class="align-right">{{ $L.T "automation.col.completed" }}</th>
+									<th class="align-right">{{ $L.T "dashboard.seq.converted" }}</th>
+									<th class="align-right">{{ $L.T "dashboard.sent" }}</th>
+									<th class="align-right" title="{{ $L.T "dashboard.opensHint" }}">{{ $L.T "dashboard.openRate" }}</th>
+									<th title="{{ $L.T "automation.col.stepsHint" }}">{{ $L.T "automation.col.steps" }}</th>
+									<th class="align-right">{{ $L.T "automation.col.nextSend" }}</th>
+								</tr>
+							</thead>
+							<tbody>
+								{{- range $a.Sequences }}
+									{{- $q := . }}
+									<tr data-testid="auto-sequence" data-sequence-id="{{ .ID }}">
+										<td>
+											<a href="{{ $seqURL }}/{{ .ID }}/report">{{ .Name }}</a>
+											{{- if ne .Status "active" }} <span class="badge enum seq-status-{{ .Status }}">{{ $L.T (printf "sequences.status.%s" .Status) }}</span>{{ end }}
+											<div class="text-light text-8">{{ $L.T (printf "sequences.trigger.%s" .Trigger) }} · {{ .ListName }}{{ if $d.AllBrands }} · {{ .BrandName }}{{ end }}</div>
+										</td>
+										<td class="align-right">{{ FormatNumber .Active }}</td>
+										<td class="align-right">{{ FormatNumber .Entered }}</td>
+										<td class="align-right">{{ FormatNumber .Completed }}{{ if .Entered }} <small class="text-light">{{ printf "%.0f%%" .CompletionRate }}</small>{{ end }}</td>
+										<td class="align-right">{{ FormatNumber .Converted }}{{ if .Entered }} <small class="text-light">{{ printf "%.0f%%" .ConversionRate }}</small>{{ end }}</td>
+										<td class="align-right">{{ FormatNumber .Sent }}</td>
+										<td class="align-right">{{ if .Sent }}{{ printf "%.1f%%" .OpenRate }}{{ else }}—{{ end }}</td>
+										<td>
+											<div class="step-bars" data-testid="step-bars">
+												{{- $m := .MaxStep }}
+												{{- range .Steps }}
+													<span class="step-bar" style="--h: {{ if $m }}{{ div (mul .Sent 100) $m }}{{ else }}0{{ end }}%" title="{{ $L.Ts "automation.stepSent" "num" (printf "%d" .Position) "sent" (FormatNumber .Sent) }}"></span>
+												{{- end }}
+											</div>
+										</td>
+										<td class="align-right text-light">
+											{{- if .NextSend.Valid }}<span title="{{ ExactDate .NextSend }}">{{ NiceDate .NextSend true }}</span>{{ else }}—{{ end -}}
+										</td>
+									</tr>
+								{{- else }}
+									{{ template "empty-state" 9 }}
+								{{- end }}
+							</tbody>
+						</table>
+					</div>
+				</article>
+			</div>
+
+			<div class="col-3">
+				<article class="card float auto-upcoming" data-testid="auto-upcoming">
+					<h5 class="title">{{ Icon "send" }} {{ $L.T "automation.upcoming" }}</h5>
+					<dl class="vstack gap-3">
+						<div class="hstack justify-between" data-testid="upcoming-hour"><dt>{{ $L.T "automation.upcoming.hour" }}</dt><dd>{{ FormatNumber $a.Upcoming.Hour }}</dd></div>
+						<div class="hstack justify-between" data-testid="upcoming-day"><dt>{{ $L.T "automation.upcoming.day" }}</dt><dd>{{ FormatNumber $a.Upcoming.Day }}</dd></div>
+						<div class="hstack justify-between" data-testid="upcoming-week"><dt>{{ $L.T "automation.upcoming.week" }}</dt><dd>{{ FormatNumber $a.Upcoming.Week }}</dd></div>
+					</dl>
+					{{- range $a.Sequences }}{{ if .Due24h }}
+						<div class="hstack justify-between text-7 text-light"><span>{{ .Name }}</span><span>{{ FormatNumber .Due24h }}</span></div>
+					{{- end }}{{ end }}
+				</article>
+			</div>
+		</section>
+
+		<section class="row">
+			<div class="col-6">
+				<article class="card float" data-testid="auto-rules">
+					<div class="hstack justify-between">
+						<h5 class="title"><a href="{{ $ruleURL }}" class="unstyled">{{ Icon "refresh-cw" }} {{ $L.T "rules.rules" }}</a></h5>
+						{{- if $d.Can "automations:manage" }}<a href="{{ $ruleURL }}/new" class="button small outline">{{ Icon "plus" }} {{ $L.T "automation.newRule" }}</a>{{ end }}
+					</div>
+					<div class="table-wrapper">
+						<table>
+							<thead>
+								<tr>
+									<th>{{ $L.T "globals.fields.name" }}</th>
+									<th class="align-right">{{ $L.T "automation.col.runs" }}</th>
+									<th class="align-right">{{ $L.T "automation.col.failed" }}</th>
+									<th class="align-right">{{ $L.T "automation.col.lastRun" }}</th>
+								</tr>
+							</thead>
+							<tbody>
+								{{- range $d.Rules }}
+									<tr data-testid="auto-rule">
+										<td>
+											<a href="{{ $ruleURL }}/{{ .ID }}">{{ .Name }}</a>
+											{{- if not .Enabled }} <span class="badge">{{ $L.T "automation.disabled" }}</span>{{ end }}
+											<div class="text-light text-8">{{ .Trigger }}</div>
+										</td>
+										<td class="align-right">{{ FormatNumber .Stats.Runs }}</td>
+										<td class="align-right{{ if .Stats.Failed }} text-danger{{ end }}">{{ FormatNumber .Stats.Failed }}</td>
+										<td class="align-right text-light">{{ if .Stats.LastRun.Valid }}{{ NiceDate .Stats.LastRun true }}{{ else }}—{{ end }}</td>
+									</tr>
+								{{- else }}
+									{{ template "empty-state" 4 }}
+								{{- end }}
+							</tbody>
+						</table>
+					</div>
+				</article>
+			</div>
+
+			<div class="col-6">
+				<article class="card float" data-testid="auto-activity">
+					<h5 class="title">{{ Icon "clock" }} {{ $L.T "automation.activity" }}</h5>
+					<ul class="auto-activity vstack gap-2">
+						{{- range $a.Activity }}
+							<li class="hstack justify-between gap-3" data-testid="activity-item" data-kind="{{ .Kind }}">
+								<span>
+									<span class="badge enum activity-{{ .Kind }}">{{ $L.T (printf "automation.activity.%s" .Kind) }}</span>
+									<a href="{{ $subURL }}/{{ .SubscriberID }}">{{ .Email }}</a>
+									{{ if .IsRule }}<a href="{{ $ruleURL }}/{{ .RefID }}" class="text-light">{{ .Name }}</a>{{ else }}<a href="{{ $seqURL }}/{{ .RefID }}/report" class="text-light">{{ .Name }}</a>{{ end }}
+									{{- with .Detail }} <small class="text-light">({{ . }})</small>{{ end }}
+								</span>
+								<small class="text-light" title="{{ ExactDate .At }}">{{ NiceDate .At true }}</small>
+							</li>
+						{{- else }}
+							<li class="text-light">{{ $L.T "automation.noActivity" }}</li>
+						{{- end }}
+					</ul>
+				</article>
+			</div>
+		</section>
 	</div>
 </section>
+
+<script type="module" src="{{ URI "/admin/static/js/views/automations.js" }}?v={{ .AssetVersion }}" defer></script>
 
 {{ template "admin-footer" . -}}
 {{ end }}

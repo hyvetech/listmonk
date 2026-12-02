@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/knadh/listmonk/internal/brands"
 	"github.com/knadh/listmonk/internal/manager"
 	"github.com/knadh/listmonk/internal/notifs"
 	"github.com/knadh/listmonk/internal/tags"
+	"github.com/knadh/listmonk/internal/urlsign"
 	"github.com/knadh/listmonk/models"
 	"github.com/labstack/echo/v5"
 )
@@ -18,6 +20,73 @@ import (
 // Public pages on brand hosts. Public routes are only served on brand
 // hosts (brands.Middleware), so every request here has a brand; without
 // one, the handlers fail closed with a 404. See docs/fork-plan.md §3.5.
+
+// brandSigner signs links on the brand's root URL, stripping its path as
+// the install's signer strips the root URL's.
+func brandSigner(s *urlsign.Signer, b brands.Brand) *urlsign.Signer {
+	u, err := url.Parse(b.RootURL)
+	if err != nil {
+		return s.WithBasePath("")
+	}
+	return s.WithBasePath(u.Path)
+}
+
+// publicURLs returns the subscriber link formats and signer for the
+// request's brand host, for upstream's public handlers to build links
+// with instead of the install's urlCfg. Every public request has a brand
+// (brands.Middleware); without one, it falls back to the install's.
+func (a *App) publicURLs(c *echo.Context) manager.CampaignURLs {
+	if b, ok := brands.RequestBrand(c); ok && a.fork != nil {
+		u := a.fork.resolver.BrandURLs(b)
+		u.Signer = brandSigner(a.urlCfg.Signer, b)
+		return u
+	}
+	return manager.CampaignURLs{
+		RootURL:   a.urlCfg.RootURL,
+		UnsubURL:  a.urlCfg.UnsubURL,
+		ManageURL: a.urlCfg.ManageURL,
+		OptinURL:  a.urlCfg.OptinURL,
+		Signer:    a.urlCfg.Signer,
+	}
+}
+
+// subManageData is upstream's sendSubManageLink e-mail data, with the
+// brand's logo in the header (HeaderLogo in base.html).
+type subManageData struct {
+	ManageURL string
+	IP        string
+	UserAgent string
+	logo      string
+}
+
+// HeaderLogoURL implements the HeaderLogo template function's interface.
+func (d subManageData) HeaderLogoURL() string { return d.logo }
+
+// manageThrottleKey is sendSubManageLink's throttle key: the e-mail, per
+// brand host, so a request on one brand doesn't hold back another brand's
+// e-mail to the same address.
+func manageThrottleKey(c *echo.Context, email string) string {
+	key := strings.ToLower(email)
+	if b, ok := brands.RequestBrand(c); ok {
+		key = strconv.Itoa(b.ID) + ":" + key
+	}
+	return key
+}
+
+// brandSender returns the From address and logo for e-mails to a
+// subscriber of the request's brand: its first From address ("" for the
+// install's) and its logo.
+func (a *App) brandSender(c *echo.Context) (string, string) {
+	b, ok := brands.RequestBrand(c)
+	if !ok || a.fork == nil {
+		return "", ""
+	}
+	from := ""
+	if len(b.FromAddresses) > 0 {
+		from = b.FromAddresses[0]
+	}
+	return from, a.fork.resolver.MediaURL(b, b.LogoURL)
+}
 
 // publicNotFound renders upstream's "not found" page.
 func (a *App) publicNotFound(c *echo.Context) error {
@@ -356,22 +425,30 @@ func (a *App) applyFormTags(next echo.HandlerFunc) echo.HandlerFunc {
 // BrandSubscriptionPrefs replaces SubscriptionPrefs on brand hosts. The
 // campaign and subscriber are checked by campaignInBrand and subInBrand.
 //   - Unsubscribe: the campaign's lists (upstream); with the dummy campaign
-//     (opt-in e-mails), the brand's unconfirmed subscriptions only.
+//     (opt-in e-mails), the lists in the link (upstream), else the brand's
+//     unconfirmed subscriptions, of the brand only.
 //   - "Unsubscribe from all": every list in the brand. Never the global
 //     blocklist.
 //   - Preferences: unticked lists of the brand only. The name is shared
 //     across brands (owner decision).
+//
+// As upstream, preferences and "unsubscribe from all" need the link e-mailed
+// by sendSubManageLink, which a "request-manage" form action sends.
 func (a *App) BrandSubscriptionPrefs(c *echo.Context) error {
 	b, ok := brands.RequestBrand(c)
 	if !ok {
 		return a.publicNotFound(c)
 	}
 
+	manage, _ := strconv.ParseBool(c.QueryParam("manage"))
+	if manage && c.FormValue("action") == "request-manage" {
+		return a.sendSubManageLink(c)
+	}
+
 	var req struct {
 		Name      string   `form:"name" json:"name"`
 		ListUUIDs []string `form:"l" json:"list_uuids"`
 		Blocklist bool     `form:"blocklist" json:"blocklist"`
-		Manage    bool     `form:"manage" json:"manage"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return c.Render(http.StatusBadRequest, tplMessage,
@@ -386,15 +463,24 @@ func (a *App) BrandSubscriptionPrefs(c *echo.Context) error {
 		procError = makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("public.errorProcessingRequest"))
 	)
 
-	sub, err := a.core.GetSubscriber(0, subUUID, "")
-	if err != nil {
+	if (manage || unsubAll) && !a.hasManageAuth(c) {
+		return c.Render(http.StatusForbidden, tplMessage,
+			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("users.invalidRequest")))
+	}
+
+	sub, ok := c.Get("subscriber").(models.Subscriber)
+	if !ok {
 		return c.Render(http.StatusNotFound, tplMessage, notFound)
 	}
 
-	if !req.Manage || unsubAll {
+	var err error
+	if !manage || unsubAll {
 		switch {
 		case unsubAll:
 			err = a.fork.subs.Unsubscribe(b.ID, []int{sub.ID})
+		case campUUID == dummyUUID && len(c.QueryParams()["l"]) > 0:
+			// The opt-in e-mail's lists, those of the brand only.
+			err = a.unsubscribeBrandLists(b.ID, sub, c.QueryParams()["l"])
 		case campUUID == dummyUUID:
 			err = a.fork.subs.UnsubscribeUnconfirmed(b.ID, sub.ID)
 		default:
@@ -449,6 +535,30 @@ func (a *App) BrandSubscriptionPrefs(c *echo.Context) error {
 		makeMsgTpl(a.i18n.T("globals.messages.done"), "", a.i18n.T("public.prefsSaved")))
 }
 
+// unsubscribeBrandLists unsubscribes the subscriber from the lists (UUIDs)
+// that belong to the brand; other UUIDs are ignored.
+func (a *App) unsubscribeBrandLists(brandID int, sub models.Subscriber, uuids []string) error {
+	// The query casts the UUID even when it looks up by ID, so pass both.
+	subs, err := a.core.GetSubscriptions(sub.ID, sub.UUID, false)
+	if err != nil {
+		return err
+	}
+	want := make(map[string]bool, len(uuids))
+	for _, u := range uuids {
+		want[u] = true
+	}
+	unsub := []string{}
+	for _, s := range subs {
+		if s.BrandID == brandID && want[s.UUID] {
+			unsub = append(unsub, s.UUID)
+		}
+	}
+	if len(unsub) == 0 {
+		return nil
+	}
+	return a.core.UnsubscribeLists([]int{sub.ID}, nil, unsub)
+}
+
 // brandNotifData is notification e-mail data with the brand's logo in the
 // header (HeaderLogo in base.html).
 type brandNotifData struct {
@@ -472,7 +582,7 @@ func (a *App) BrandSelfExport(c *echo.Context) error {
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.invalidFeature")))
 	}
 
-	data, raw, err := a.exportSubscriberData(b.ID, 0, c.Param("subUUID"), a.cfg.Privacy.Exportable)
+	data, raw, err := a.exportSubscriberData(b.ID, 0, c.Param("subUUID"), a.cfg.Privacy.Exportable, true, nil)
 	if err != nil {
 		a.log.Printf("error exporting subscriber data: %s", err)
 		return a.publicError(c)

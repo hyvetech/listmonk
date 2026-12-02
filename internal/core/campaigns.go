@@ -24,6 +24,10 @@ const (
 // QueryCampaigns retrieves paginated campaigns optionally filtering them by the given arbitrary
 // query expression. It also returns the total number of records in the DB.
 func (c *Core) QueryCampaigns(searchStr string, statuses, tags []string, typ, orderBy, order string, getAll bool, permittedLists []int, offset, limit int) (models.Campaigns, int, error) {
+	// Campaign end times use the last update timestamp.
+	if orderBy == "ended_at" {
+		orderBy = "updated_at"
+	}
 	queryStr, stmt := makeSearchQuery(searchStr, orderBy, order, c.q.QueryCampaigns, campQuerySortFields)
 
 	if statuses == nil {
@@ -76,7 +80,8 @@ func (c *Core) GetArchivedCampaign(id int, uuid, archiveSlug string) (models.Cam
 		return out, err
 	}
 
-	if !out.Archive {
+	if !out.Archive || out.Type != models.CampaignTypeRegular ||
+		(out.Status != models.CampaignStatusRunning && out.Status != models.CampaignStatusPaused && out.Status != models.CampaignStatusFinished) {
 		return models.Campaign{}, echo.NewHTTPError(http.StatusBadRequest,
 			c.i18n.Ts("globals.messages.notFound", "name", "{globals.terms.campaign}"))
 	}
@@ -143,9 +148,9 @@ func (c *Core) GetCampaignForPreview(id, tplID int) (models.Campaign, error) {
 }
 
 // GetArchivedCampaigns retrieves campaigns with a template body.
-func (c *Core) GetArchivedCampaigns(offset, limit int) (models.Campaigns, int, error) {
+func (c *Core) GetArchivedCampaigns(offset, limit int, listUUID string) (models.Campaigns, int, error) {
 	var out models.Campaigns
-	if err := c.q.GetArchivedCampaigns.Select(&out, offset, limit, campaignTplArchive); err != nil {
+	if err := c.q.GetArchivedCampaigns.Select(&out, offset, limit, campaignTplArchive, listUUID); err != nil {
 		c.log.Printf("error fetching public campaigns: %v", err)
 		return models.Campaigns{}, 0, echo.NewHTTPError(http.StatusInternalServerError,
 			c.i18n.Ts("globals.messages.errorFetching", "name", "{globals.terms.campaign}", "error", pqErrMsg(err)))
@@ -294,6 +299,10 @@ func (c *Core) UpdateCampaignStatus(id int, status string) (models.Campaign, err
 	}
 
 	if n, _ := res.RowsAffected(); n == 0 {
+		if status == models.CampaignStatusRunning || status == models.CampaignStatusScheduled {
+			return models.Campaign{}, echo.NewHTTPError(http.StatusBadRequest, c.i18n.T("campaigns.fieldInvalidListIDs"))
+		}
+
 		return models.Campaign{}, echo.NewHTTPError(http.StatusBadRequest,
 			c.i18n.Ts("globals.messages.notFound", "name", "{globals.terms.campaign}", "error", pqErrMsg(err)))
 	}
@@ -351,10 +360,10 @@ func (c *Core) DeleteCampaigns(ids []int, query string, statuses, tags []string,
 	return nil
 }
 
-// CampaignHasLists checks if a campaign has any of the given list IDs.
-func (c *Core) CampaignHasLists(id int, listIDs []int) (bool, error) {
+// CampaignHasLists checks for a permitted list, optionally requiring all lists to be permitted.
+func (c *Core) CampaignHasLists(id int, listIDs []int, requireAll bool) (bool, error) {
 	has := false
-	if err := c.q.CampaignHasLists.Get(&has, id, pq.Array(listIDs)); err != nil {
+	if err := c.q.CampaignHasLists.Get(&has, id, pq.Array(listIDs), requireAll); err != nil {
 		c.log.Printf("error checking campaign lists: %v", err)
 		return false, echo.NewHTTPError(http.StatusInternalServerError,
 			c.i18n.Ts("globals.messages.errorFetching", "name", "{globals.terms.campaign}", "error", pqErrMsg(err)))
@@ -364,9 +373,9 @@ func (c *Core) CampaignHasLists(id int, listIDs []int) (bool, error) {
 }
 
 // GetRunningCampaignStats returns the progress stats of running campaigns.
-func (c *Core) GetRunningCampaignStats() ([]models.CampaignStats, error) {
+func (c *Core) GetRunningCampaignStats(hasAllPerm bool, permittedLists []int) ([]models.CampaignStats, error) {
 	out := []models.CampaignStats{}
-	if err := c.q.GetCampaignStatus.Select(&out, models.CampaignStatusRunning); err != nil {
+	if err := c.q.GetCampaignStatus.Select(&out, models.CampaignStatusRunning, hasAllPerm, pq.Array(permittedLists)); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}

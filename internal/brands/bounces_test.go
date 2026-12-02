@@ -27,7 +27,7 @@ func TestScopeBounceQueryOnUpstream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "brand_id = $8") {
+	if !strings.Contains(out, "brand_id = $10") {
 		t.Errorf("not scoped: %s", out)
 	}
 

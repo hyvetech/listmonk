@@ -8,6 +8,18 @@ SELECT EXISTS (SELECT 1 FROM brand_subscriptions WHERE subscriber_id = $1 AND br
 -- name: subscriber-in-other-brand
 SELECT EXISTS (SELECT 1 FROM brand_subscriptions WHERE subscriber_id = $1 AND brand_id != $2);
 
+-- name: has-brand-subscriber-lists
+-- has-subscriber-list (queries/subscribers.sql) in a brand view: requireAll
+-- ($3) covers only the brand's ($4) lists. Lists in other brands are left to
+-- the brand guards on shared fields.
+SELECT s.id AS subscriber_id,
+    EXISTS (SELECT 1 FROM subscriber_lists sl WHERE sl.subscriber_id = s.id AND sl.list_id = ANY($2))
+    AND (NOT $3 OR NOT EXISTS (
+        SELECT 1 FROM subscriber_lists sl JOIN lists l ON l.id = sl.list_id
+        WHERE sl.subscriber_id = s.id AND l.brand_id = $4 AND NOT (sl.list_id = ANY($2))
+    )) AS has
+FROM subscribers s WHERE s.id = ANY($1);
+
 -- name: subscribers-brands
 -- Brands that any of the given subscribers belong to.
 SELECT DISTINCT b.id, b.name FROM brand_subscriptions bs JOIN brands b ON b.id = bs.brand_id
@@ -73,6 +85,11 @@ UPDATE subscriber_lists sl SET status = 'unsubscribed', updated_at = NOW()
 -- The given campaigns that belong to the brand.
 SELECT campaign_id FROM campaign_brands WHERE brand_id = $1 AND campaign_id = ANY($2::INT[]);
 
+-- name: delete-brand-subscriber-bounces
+-- Deletes a subscriber's bounces on the brand's campaigns.
+DELETE FROM bounces WHERE subscriber_id = $1
+    AND campaign_id IN (SELECT campaign_id FROM campaign_brands WHERE brand_id = $2);
+
 -- name: delete-brand-subscriber-activity
 -- Deletes a subscriber's views and clicks on the brand's campaigns. $3 is
 -- 'campaign_views' or 'link_clicks'.
@@ -88,6 +105,7 @@ SELECT TRUE;
 
 -- name: get-brand-subscriber-charts
 -- get-subscriber-charts (queries/subscribers.sql) limited to the brand's campaigns.
+-- $3, $4: upstream's list permission filter (all lists, permitted list IDs).
 WITH weeks AS (
     SELECT GENERATE_SERIES(DATE_TRUNC('week', CURRENT_DATE - INTERVAL '12 months'),
                            DATE_TRUNC('week', CURRENT_DATE), INTERVAL '1 week')::DATE AS date
@@ -97,12 +115,18 @@ WITH weeks AS (
     SELECT DATE_TRUNC('week', created_at)::DATE AS date, COUNT(*) AS count
     FROM campaign_views
     WHERE subscriber_id = $1 AND campaign_id IN (SELECT campaign_id FROM camps)
+        AND ($3 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = campaign_views.campaign_id AND list_id = ANY($4::INT[])
+        ))
         AND created_at >= CURRENT_DATE - INTERVAL '12 months' AND created_at <= NOW()
     GROUP BY date
 ), clicks AS (
     SELECT DATE_TRUNC('week', created_at)::DATE AS date, COUNT(*) AS count
     FROM link_clicks
     WHERE subscriber_id = $1 AND campaign_id IN (SELECT campaign_id FROM camps)
+        AND ($3 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = link_clicks.campaign_id AND list_id = ANY($4::INT[])
+        ))
         AND created_at >= CURRENT_DATE - INTERVAL '12 months' AND created_at <= NOW()
     GROUP BY date
 )
@@ -114,7 +138,8 @@ FROM weeks w LEFT JOIN views v ON v.date = w.date LEFT JOIN clicks c ON c.date =
 
 -- name: export-brand-subscriber-data
 -- export-subscriber-data (queries/subscribers.sql) limited to the brand: its
--- lists' subscriptions and its campaigns' views and clicks.
+-- lists' subscriptions and its campaigns' views and clicks. $4, $5: upstream's
+-- list permission filter (all lists, permitted list IDs).
 WITH prof AS (
     SELECT id, uuid, email, name, attribs, status, created_at, updated_at FROM subscribers WHERE
     CASE WHEN $1 > 0 THEN id = $1 ELSE uuid = $2 END
@@ -126,6 +151,7 @@ subs AS (
     FROM lists
     LEFT JOIN subscriber_lists ON (subscriber_lists.list_id = lists.id)
     WHERE subscriber_lists.subscriber_id = (SELECT id FROM prof) AND lists.brand_id = $3
+        AND ($4 OR lists.id = ANY($5::INT[]))
 ),
 camps AS (
     SELECT campaign_id FROM campaign_brands WHERE brand_id = $3
@@ -134,12 +160,18 @@ views AS (
     SELECT subject as campaign, COUNT(subscriber_id) as views FROM campaign_views
         LEFT JOIN campaigns ON (campaigns.id = campaign_views.campaign_id)
         WHERE subscriber_id = (SELECT id FROM prof) AND campaign_views.campaign_id IN (SELECT campaign_id FROM camps)
+        AND ($4 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = campaign_views.campaign_id AND list_id = ANY($5::INT[])
+        ))
         GROUP BY campaigns.id ORDER BY campaigns.id
 ),
 clicks AS (
     SELECT url, COUNT(subscriber_id) as clicks FROM link_clicks
         LEFT JOIN links ON (links.id = link_clicks.link_id)
         WHERE subscriber_id = (SELECT id FROM prof) AND link_clicks.campaign_id IN (SELECT campaign_id FROM camps)
+        AND ($4 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = link_clicks.campaign_id AND list_id = ANY($5::INT[])
+        ))
         GROUP BY links.id ORDER BY links.id
 )
 SELECT (SELECT email FROM prof) as email,

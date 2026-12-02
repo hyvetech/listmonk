@@ -98,7 +98,7 @@ func TestPublicCampaignBrandAndArchive(t *testing.T) {
 	}
 
 	for brand, want := range map[int][]int{a: {501}, b.ID: {502}} {
-		camps, total, err := p.ArchivedCampaigns(brand, 0, 10, "archive")
+		camps, total, err := p.ArchivedCampaigns(brand, 0, 10, "archive", "")
 		if err != nil {
 			t.Fatal(err)
 		}

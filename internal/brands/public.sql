@@ -14,7 +14,10 @@ WHERE CASE WHEN $1::UUID IS NOT NULL THEN c.uuid = $1::UUID ELSE c.archive_slug 
 
 -- name: get-brand-archived-campaigns
 -- Upstream's get-archived-campaigns limited to the brand's ($4) campaigns.
+-- $5 is upstream's $4 (a list's archive: its UUID, or '').
 SELECT COUNT(*) OVER () AS total, campaigns.*,
+    ARRAY(SELECT lists.uuid FROM campaign_lists JOIN lists ON lists.id = campaign_lists.list_id
+          WHERE campaign_lists.campaign_id = campaigns.id ORDER BY lists.id) AS list_uuids,
     COALESCE(templates.body, (SELECT body FROM templates WHERE is_default = true LIMIT 1), '') AS template_body
     FROM campaigns
     LEFT JOIN templates ON (
@@ -27,6 +30,11 @@ SELECT COUNT(*) OVER () AS total, campaigns.*,
         (SELECT l.brand_id FROM campaign_lists cl JOIN lists l ON l.id = cl.list_id
             WHERE cl.campaign_id = campaigns.id ORDER BY l.brand_id LIMIT 1),
         0) = $4
+    AND ($5 = '' OR EXISTS (
+        SELECT 1 FROM campaign_lists
+        JOIN lists ON lists.id = campaign_lists.list_id
+        WHERE campaign_lists.campaign_id = campaigns.id AND lists.uuid = NULLIF($5, '')::UUID AND lists.type = 'public'
+    ))
     ORDER by campaigns.started_at DESC NULLS LAST, campaigns.id DESC OFFSET $1 LIMIT $2;
 
 -- name: get-link-alias

@@ -49,6 +49,14 @@ func (u *User) CampaignLists(allPerm string, types PermType) (bool, []int) {
 	return u.GetPermittedLists(types)
 }
 
+// UnscopedPermittedListIDs is GetPermittedListIDs(types, nil) ignoring the
+// brand scope: the lists the user may manage in any brand. The importer
+// uses it for existing subscribers, whom a brand import may add to its
+// lists while the upsert keeps other brands' names and attributes.
+func (u *User) UnscopedPermittedListIDs(types PermType) []int {
+	return u.unscoped().GetPermittedListIDs(types, nil)
+}
+
 // unscoped returns a copy of the user without the brand scope.
 func (u *User) unscoped() *User {
 	cp := *u

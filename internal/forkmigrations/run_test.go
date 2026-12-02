@@ -23,7 +23,7 @@ func TestF0001Brands(t *testing.T) {
 		INSERT INTO lists (uuid, name, type) VALUES (GEN_RANDOM_UUID(), 'One', 'public'), (GEN_RANDOM_UUID(), 'Two', 'private');`)
 
 	pending, err := forkmigrations.Pending(db)
-	if err != nil || !reflect.DeepEqual(pending, []string{"f0001", "f0002", "f0003", "f0004", "f0005", "f0006", "f0007", "f0008", "f0009", "f0010", "f0011", "f0012", "f0013", "f0014"}) {
+	if err != nil || !reflect.DeepEqual(pending, []string{"f0001", "f0002", "f0003", "f0004", "f0005", "f0006", "f0007", "f0008", "f0009", "f0010", "f0011", "f0012", "f0013", "f0014", "f0015", "f0016", "f0017"}) {
 		t.Fatalf("pending = %v, err %v", pending, err)
 	}
 
@@ -61,7 +61,7 @@ func TestF0001Brands(t *testing.T) {
 		t.Fatalf("second Run: %v", err)
 	}
 	var applied string
-	if err := db.Get(&applied, `SELECT value::TEXT FROM settings WHERE key = 'fork.migrations'`); err != nil || applied != `["f0001", "f0002", "f0003", "f0004", "f0005", "f0006", "f0007", "f0008", "f0009", "f0010", "f0011", "f0012", "f0013", "f0014"]` {
+	if err := db.Get(&applied, `SELECT value::TEXT FROM settings WHERE key = 'fork.migrations'`); err != nil || applied != `["f0001", "f0002", "f0003", "f0004", "f0005", "f0006", "f0007", "f0008", "f0009", "f0010", "f0011", "f0012", "f0013", "f0014", "f0015", "f0016", "f0017"]` {
 		t.Errorf("recorded migrations = %s, err %v", applied, err)
 	}
 	if pending, _ := forkmigrations.Pending(db); len(pending) != 0 {

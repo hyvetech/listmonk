@@ -5,12 +5,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"log"
+	"mime"
 	"net/textproto"
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +23,7 @@ import (
 	"github.com/Masterminds/sprig/v3"
 	"github.com/knadh/listmonk/internal/i18n"
 	"github.com/knadh/listmonk/internal/notifs"
+	"github.com/knadh/listmonk/internal/urlsign"
 	"github.com/knadh/listmonk/models"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
@@ -43,6 +47,19 @@ const (
 
 	dummyUUID = "00000000-0000-0000-0000-000000000000"
 )
+
+type i18nReader interface {
+	T(string) string
+	Ts(string, ...string) string
+	Tc(string, int) string
+	FormatDate(time.Time, string) string
+}
+
+// tplI18n is a read-only abstraction over the i18n instance.
+type tplI18n struct {
+	Code, Name string
+	i18nReader
+}
 
 // Store represents a data backend, such as a database,
 // that provides subscriber and campaign records.
@@ -81,6 +98,7 @@ type Manager struct {
 	cfg        Config
 	store      Store
 	i18n       *i18n.I18n
+	urlSigner  *urlsign.Signer
 	messengers map[string]Messenger
 	fnNotify   func(subject string, data any) error
 	log        *log.Logger
@@ -123,13 +141,14 @@ type CampaignMessage struct {
 	Campaign   *models.Campaign
 	Subscriber models.Subscriber
 
-	from     string
-	to       string
-	subject  string
-	body     []byte
-	altBody  []byte
-	unsubURL string
-	headers  models.Headers
+	from       string
+	to         string
+	subject    string
+	body       []byte
+	altBody    []byte
+	unsubURL   string
+	linkExpiry time.Time
+	headers    models.Headers
 
 	pipe *pipe
 
@@ -154,6 +173,7 @@ type Config struct {
 	DisableTracking       bool
 	LinkTrackURL          string
 	UnsubURL              string
+	ManageURL             string
 	OptinURL              string
 	MessageURL            string
 	ViewTrackURL          string
@@ -175,7 +195,7 @@ type Config struct {
 var pushTimeout = time.Second * 3
 
 // New returns a new instance of Mailer.
-func New(cfg Config, store Store, i *i18n.I18n, l *log.Logger) *Manager {
+func New(cfg Config, store Store, i *i18n.I18n, signer *urlsign.Signer, l *log.Logger) *Manager {
 	if cfg.BatchSize < 1 {
 		cfg.BatchSize = 1000
 	}
@@ -187,9 +207,10 @@ func New(cfg Config, store Store, i *i18n.I18n, l *log.Logger) *Manager {
 	}
 
 	m := &Manager{
-		cfg:   cfg,
-		store: store,
-		i18n:  i,
+		cfg:       cfg,
+		store:     store,
+		i18n:      i,
+		urlSigner: signer,
 		fnNotify: func(subject string, data any) error {
 			return notifs.NotifySystem(subject, notifs.TplCampaignStatus, data, nil)
 		},
@@ -381,7 +402,7 @@ func (m *Manager) GetTpl(id int) (*models.Template, error) {
 
 // TemplateFuncs returns the template functions to be applied into
 // compiled campaign templates.
-func (m *Manager) TemplateFuncs(c *models.Campaign) template.FuncMap {
+func (m *Manager) TemplateFuncs(c *models.Campaign, opts ...models.CampOpt) template.FuncMap {
 	f := template.FuncMap{
 		"TrackLink": func(url string, msg *CampaignMessage) (string, error) { // fork: error
 			if m.cfg.DisableTracking {
@@ -422,18 +443,41 @@ func (m *Manager) TemplateFuncs(c *models.Campaign) template.FuncMap {
 		"UnsubscribeURL": func(msg *CampaignMessage) string {
 			return msg.unsubURL
 		},
-		"ManageURL": func(msg *CampaignMessage) string {
-			return msg.unsubURL + "?manage=true"
-		},
-		"OptinURL": func(msg *CampaignMessage) (string, error) { // fork: error
-			// Add list IDs.
-			// TODO: Show private lists list on optin e-mail
+		"ManageURL": func(msg *CampaignMessage) (string, error) { // fork: error, brand URLs
 			u, err := m.campaignURLs(msg.Campaign)
-			return fmt.Sprintf(u.OptinURL, msg.Subscriber.UUID, ""), err
+			if err != nil {
+				return "", err
+			}
+			return u.Signer.Sign(fmt.Sprintf(u.ManageURL, msg.Campaign.UUID, msg.Subscriber.UUID), msg.linkExpiry), nil
 		},
-		"MessageURL": func(msg *CampaignMessage) (string, error) { // fork: error
+		"OptinURL": func(msg *CampaignMessage, query ...string) (string, error) { // fork: error, brand URLs
 			u, err := m.campaignURLs(msg.Campaign)
-			return fmt.Sprintf(u.MessageURL, c.UUID, msg.Subscriber.UUID), err
+			if err != nil {
+				return "", err
+			}
+
+			var q string
+			if len(query) > 0 {
+				q = html.UnescapeString(query[0])
+			} else if m.urlSigner.Enabled() {
+				lists := url.Values{}
+				for _, uuid := range msg.Campaign.ListUUIDs {
+					lists.Add("l", uuid)
+				}
+				q = lists.Encode()
+				if q == "" {
+					return "", nil
+				}
+			}
+
+			return u.Signer.Sign(fmt.Sprintf(u.OptinURL, msg.Subscriber.UUID, q), msg.linkExpiry), nil
+		},
+		"MessageURL": func(msg *CampaignMessage) (string, error) { // fork: error, brand URLs
+			u, err := m.campaignURLs(msg.Campaign)
+			if err != nil {
+				return "", err
+			}
+			return u.Signer.Sign(fmt.Sprintf(u.MessageURL, c.UUID, msg.Subscriber.UUID), msg.linkExpiry), nil
 		},
 		"ArchiveURL": func() (string, error) { // fork: error
 			u, err := m.campaignURLs(c)
@@ -445,13 +489,21 @@ func (m *Manager) TemplateFuncs(c *models.Campaign) template.FuncMap {
 		},
 	}
 
-	maps.Copy(f, m.tplFuncs)
+	maps.Copy(f, m.GenericTemplateFuncs(opts...))
 	maps.Copy(f, m.forkTemplateFuncs(c)) // fork
 
 	return f
 }
 
-func (m *Manager) GenericTemplateFuncs() template.FuncMap {
+func (m *Manager) GenericTemplateFuncs(opts ...models.CampOpt) template.FuncMap {
+	// Campaign is in preview mode. Override the func.
+	if slices.Contains(opts, models.CampPreview) {
+		f := maps.Clone(m.tplFuncs)
+		f["IsPreview"] = func() bool { return true }
+
+		return f
+	}
+
 	return m.tplFuncs
 }
 
@@ -695,14 +747,19 @@ func (m *Manager) sendNotif(c *models.Campaign, status, reason string) error {
 // functions and sprig template functions.
 func (m *Manager) makeGnericFuncMap() template.FuncMap {
 	funcs := template.FuncMap{
+		"IsPreview": func() bool { return false },
 		"Date": func(layout string) string {
 			if layout == "" {
 				layout = time.ANSIC
 			}
 			return time.Now().Format(layout)
 		},
-		"L": func() *i18n.I18n {
-			return m.i18n
+		"L": func() tplI18n {
+			return tplI18n{
+				Code:       m.i18n.Code,
+				Name:       m.i18n.Name,
+				i18nReader: m.i18n,
+			}
 		},
 		"Safe": func(safeHTML string) template.HTML {
 			return template.HTML(safeHTML)
@@ -884,13 +941,18 @@ func makeAttachmentHeader(disposition, filename, encoding, contentType, contentI
 	if encoding == "" {
 		encoding = "base64"
 	}
-	if contentType == "" {
+
+	// Preserve existing MIME properties before adding the filename.
+	contentType, params, err := mime.ParseMediaType(contentType)
+	if err != nil || !strings.Contains(contentType, "/") {
 		contentType = "application/octet-stream"
+		params = make(map[string]string)
 	}
+	params["name"] = filename
 
 	h := textproto.MIMEHeader{}
-	h.Set("Content-Disposition", disposition+"; filename="+filename)
-	h.Set("Content-Type", fmt.Sprintf("%s; name=\""+filename+"\"", contentType))
+	h.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
+	h.Set("Content-Type", mime.FormatMediaType(contentType, params))
 	h.Set("Content-Transfer-Encoding", encoding)
 	if contentID != "" {
 		h.Set("Content-ID", "<"+contentID+">")

@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"image"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/disintegration/imaging"
@@ -16,6 +20,9 @@ import (
 const (
 	thumbPrefix   = "thumb_"
 	thumbnailSize = 250
+
+	// Max number of pixels below which a thumbnail is generated (to prevent memory exhaustion). 16megapixels.
+	maxThumbnailPixels = 16 * 1000 * 1000
 )
 
 var (
@@ -23,10 +30,19 @@ var (
 	imageExts  = []string{"gif", "png", "jpg", "jpeg"}
 )
 
+// mediaQueryDefaults is the allow list of filter query params.
+var mediaQueryDefaults = map[string]string{
+	"page":     "",
+	"per_page": "100",
+	"query":    "",
+	"tag":      "",
+}
+
 // mediaView is the admin view for the media gallery page.
 type mediaView struct {
 	adminView
 
+	Tags     []media.Tag
 	Media    []media.Media
 	Provider string
 	Page     models.PageProps
@@ -39,7 +55,13 @@ func (a *App) ViewMedia(c *echo.Context) error {
 		return err
 	}
 
+	tags, err := a.core.GetMediaTags(a.cfg.MediaUpload.Provider)
+	if err != nil {
+		return err
+	}
+
 	data := mediaView{
+		Tags:      tags,
 		adminView: newAdminView(c, a.i18n.T("globals.terms.media"), "", "campaigns.media"),
 		Media:     res,
 		Provider:  a.cfg.MediaUpload.Provider,
@@ -56,7 +78,13 @@ func (a *App) ViewMediaFragment(c *echo.Context) error {
 		return err
 	}
 
+	tags, err := a.core.GetMediaTags(a.cfg.MediaUpload.Provider)
+	if err != nil {
+		return err
+	}
+
 	data := mediaView{
+		Tags:      tags,
 		adminView: newAdminView(c, a.i18n.T("globals.terms.media"), "", "campaigns.media"),
 		Media:     res,
 		Provider:  a.cfg.MediaUpload.Provider,
@@ -66,19 +94,12 @@ func (a *App) ViewMediaFragment(c *echo.Context) error {
 	return c.Render(http.StatusOK, "admin-media-fragment", data)
 }
 
-// mediaQueryDefaults is the allow list of filter query params.
-var mediaQueryDefaults = map[string]string{
-	"page":     "",
-	"per_page": "100",
-	"query":    "",
-}
-
 // getMedia queries paginated media items from the DB.
 func (a *App) getMedia(c *echo.Context) ([]media.Media, models.PageProps, error) {
 	q := makeQuery(c.Request().URL.Query(), mediaQueryDefaults)
 
 	pg := a.pg.NewFromURL(q)
-	res, total, err := a.core.QueryMedia(a.cfg.MediaUpload.Provider, a.media, q.Get("query"), pg.Offset, pg.Limit)
+	res, total, err := a.core.QueryMedia(a.cfg.MediaUpload.Provider, a.media, q.Get("query"), q["tag"], pg.Offset, pg.Limit)
 	if err != nil {
 		return nil, models.PageProps{}, err
 	}
@@ -92,6 +113,15 @@ func (a *App) UploadMedia(c *echo.Context) error {
 	if err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest,
 			a.i18n.Ts("globals.messages.invalidFile", "error", err.Error()))
+	}
+
+	if file.Size == 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("globals.messages.invalidData"))
+	}
+
+	if file.Size > a.cfg.MediaUpload.MaxFileSize*1024 {
+		return echo.NewHTTPError(http.StatusRequestEntityTooLarge,
+			a.i18n.Ts("media.fileTooLarge", "size", strconv.FormatInt(a.cfg.MediaUpload.MaxFileSize, 10)))
 	}
 
 	// Read the file from the HTTP form.
@@ -170,15 +200,17 @@ func (a *App) UploadMedia(c *echo.Context) error {
 		width = wi
 		height = he
 
-		// Upload thumbnail.
-		tf, err := a.media.Put(thumbPrefix+fName, contentType, thumbFile)
-		if err != nil {
-			cleanUp = true
-			a.log.Printf("error saving thumbnail: %v", err)
-			return echo.NewHTTPError(http.StatusInternalServerError,
-				a.i18n.Ts("media.errorSavingThumbnail", "error", err.Error()))
+		// Large originals are retained without generating a thumbnail.
+		if thumbFile != nil {
+			tf, err := a.media.Put(thumbPrefix+fName, contentType, thumbFile)
+			if err != nil {
+				cleanUp = true
+				a.log.Printf("error saving thumbnail: %v", err)
+				return echo.NewHTTPError(http.StatusInternalServerError,
+					a.i18n.Ts("media.errorSavingThumbnail", "error", err.Error()))
+			}
+			thumbfName = tf
 		}
-		thumbfName = tf
 	}
 	if inArray(ext, vectorExts) {
 		thumbfName = fName
@@ -194,7 +226,7 @@ func (a *App) UploadMedia(c *echo.Context) error {
 	}
 
 	// Insert the media into the DB.
-	m, err := a.core.InsertMedia(fName, thumbfName, contentType, meta, a.cfg.MediaUpload.Provider, a.media)
+	m, err := a.core.InsertMedia(fName, thumbfName, contentType, meta, c.Request().MultipartForm.Value["tags"], a.cfg.MediaUpload.Provider, a.media)
 	if err != nil {
 		cleanUp = true
 		return err
@@ -211,7 +243,7 @@ func (a *App) GetAllMedia(c *echo.Context) error {
 		pg = a.pg.NewFromURL(c.Request().URL.Query())
 	)
 	// Fetch the media items from the DB.
-	res, total, err := a.core.QueryMedia(a.cfg.MediaUpload.Provider, a.media, query, pg.Offset, pg.Limit)
+	res, total, err := a.core.QueryMedia(a.cfg.MediaUpload.Provider, a.media, query, c.Request().URL.Query()["tag"], pg.Offset, pg.Limit)
 	if err != nil {
 		return err
 	}
@@ -233,6 +265,34 @@ func (a *App) GetMedia(c *echo.Context) error {
 	// Fetch the media item from the DB.
 	id := getID(c)
 	out, err := a.core.GetMedia(id, "", "", a.media)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(http.StatusOK, okResp{out})
+}
+
+// GetMediaTags returns media tags and their counts.
+func (a *App) GetMediaTags(c *echo.Context) error {
+	out, err := a.core.GetMediaTags(a.cfg.MediaUpload.Provider)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(http.StatusOK, okResp{out})
+}
+
+// UpdateMedia updates a media item's tags.
+func (a *App) UpdateMedia(c *echo.Context) error {
+	var m struct {
+		Tags []string `json:"tags"`
+	}
+
+	if err := c.Bind(&m); err != nil {
+		return err
+	}
+
+	out, err := a.core.UpdateMedia(getID(c), m.Tags, a.media)
 	if err != nil {
 		return err
 	}
@@ -270,17 +330,46 @@ func (a *App) ServeS3Media(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusInternalServerError, "error fetching media")
 	}
 
-	return c.Stream(http.StatusOK, http.DetectContentType(b), bytes.NewReader(b))
+	// Detect content type from file bites.
+	ctype := http.DetectContentType(b)
+	switch ctype {
+	// Images like SVGs will be detected as text/plain, so for those types, fall back
+	// to using the simple file extension check.
+	case "text/plain; charset=utf-8", "text/xml; charset=utf-8", "application/octet-stream":
+		if typ := mime.TypeByExtension(filepath.Ext(key)); typ != "" {
+			ctype = typ
+		}
+	}
+
+	return c.Stream(http.StatusOK, ctype, bytes.NewReader(b))
 }
 
 // processImage reads the image file and returns thumbnail bytes and
-// the original image's width, and height.
+// the original image's width, and height. Images above maxThumbnailPixels
+// don't generate thumbnails to prevent potential memory exhaustion.
 func processImage(file *multipart.FileHeader) (*bytes.Reader, int, int, error) {
 	src, err := file.Open()
 	if err != nil {
 		return nil, 0, 0, err
 	}
 	defer src.Close()
+
+	cfg, _, err := image.DecodeConfig(src)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		return nil, 0, 0, errors.New("invalid image dimensions")
+	}
+
+	// Skip thumbnail generation for lage images.
+	if cfg.Width > maxThumbnailPixels/cfg.Height {
+		return nil, cfg.Width, cfg.Height, nil
+	}
+	if _, err := src.Seek(0, 0); err != nil {
+		return nil, 0, 0, err
+	}
 
 	img, err := imaging.Decode(src)
 	if err != nil {
@@ -289,7 +378,7 @@ func processImage(file *multipart.FileHeader) (*bytes.Reader, int, int, error) {
 
 	// Encode the image into a byte slice as PNG.
 	var (
-		thumb = imaging.Resize(img, thumbnailSize, 0, imaging.Lanczos)
+		thumb = imaging.Fit(img, thumbnailSize, thumbnailSize, imaging.Lanczos)
 		out   bytes.Buffer
 	)
 	if err := imaging.Encode(&out, thumb, imaging.PNG); err != nil {

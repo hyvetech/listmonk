@@ -10,7 +10,7 @@
 version: "3.8"
 services:
   app:
-    image: listmonk-brands:7.0.0-beta.1-0000000
+    image: listmonk-brands:7.0.0-beta.3-0000000
     command: ["./listmonk", "--config", ""]
     networks: [db]
     environment:

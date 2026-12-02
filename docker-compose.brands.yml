@@ -19,7 +19,7 @@ x-db-credentials: &db-credentials                             # Use the default 
 services:
   # listmonk app
   app:
-    image: hyvetech/listmonk-brands:latest                     # Pin a release tag (e.g. 7.0.0-beta.1-brands.1) to upgrade only when you choose.
+    image: hyvetech/listmonk-brands:latest                     # Pin a release tag (e.g. 7.0.0-beta.3-brands.1) to upgrade only when you choose.
     container_name: listmonk_app
     restart: unless-stopped
     ports:

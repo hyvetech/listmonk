@@ -167,18 +167,20 @@ func (f *sfx) runSender(t *testing.T) {
 	f.waitQueued(t)
 }
 
-// waitQueued waits until no send is queued (results recorded).
+// waitQueued waits until no send is queued (results recorded). Results are
+// recorded one transaction (one commit) each, so a slow-fsync Postgres,
+// such as Docker's on macOS, takes seconds for TestConcurrentSenders' 150
+// per round.
 func (f *sfx) waitQueued(t *testing.T) {
 	t.Helper()
-	for range 200 {
-		var n int
+	var n int
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		_ = f.db.Get(&n, `SELECT COUNT(*) FROM sequence_sends WHERE status = 'queued'`)
 		if n == 0 {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("sends still queued")
+	t.Fatalf("%d sends still queued after 30s", n)
 }
 
 type enrollment struct {

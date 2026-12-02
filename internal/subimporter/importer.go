@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/gofrs/uuid/v5"
@@ -36,6 +37,12 @@ import (
 const (
 	// commitBatchSize is the number of inserts to commit in a single SQL transaction.
 	commitBatchSize = 10000
+
+	// Max record size for one record (for memory safety).
+	maxRecordBytes = 100 * 1024
+
+	// Max disk usage per ZIP import (for memory safety).
+	maxExtractedBytes = 1 << 30
 )
 
 // Various import statuses.
@@ -49,6 +56,14 @@ const (
 	ModeSubscribe = "subscribe"
 	ModeBlocklist = "blocklist"
 )
+
+// rowReader is a simple abstraction that limites bytes read per row in CSV parsing
+// to avoid excessive memory usage from very large CSV records.
+type rowReader struct {
+	io.Reader
+	offset int64
+	read   int64
+}
 
 // Importer represents the bulk CSV subscriber import system.
 type Importer struct {
@@ -85,6 +100,7 @@ type Session struct {
 	im       *Importer
 	subQueue chan SubReq
 	log      *log.Logger
+	failed   atomic.Bool
 
 	opt SessionOpt
 }
@@ -99,6 +115,7 @@ type SessionOpt struct {
 	OverwriteSubStatus bool   `json:"overwrite_subscription_status"`
 	Delim              string `json:"delim"`
 	ListIDs            []int  `json:"lists"`
+	PermittedListIDs   []int  `json:"-"`
 
 	// fork: tags each imported subscriber with the names in the CSV's
 	// "tags" column, inside the import's transaction. nil ignores the column.
@@ -133,7 +150,9 @@ type importStatusTpl struct {
 var (
 	// ErrIsImporting is thrown when an import request is made while an
 	// import is already running.
-	ErrIsImporting = errors.New("import is already running")
+	ErrIsImporting    = errors.New("import is already running")
+	errRecordTooLarge = errors.New("CSV record exceeds 100 KiB")
+	errZIPTooLarge    = errors.New("ZIP expanded data exceeds 1 GiB")
 
 	csvHeaders = map[string]bool{
 		"email":      true,
@@ -174,7 +193,10 @@ func New(opt Options, db *sql.DB, i *i18n.I18n) *Importer {
 // NewSession returns an new instance of Session. It takes the name
 // of the uploaded file, but doesn't do anything with it but retains it for stats.
 func (im *Importer) NewSession(opt SessionOpt) (*Session, error) {
-	if !im.isDone() {
+	im.Lock()
+	defer im.Unlock()
+
+	if im.status.Status == StatusImporting || im.status.Status == StatusStopping {
 		return nil, errors.New("an import is already running")
 	}
 
@@ -185,11 +207,15 @@ func (im *Importer) NewSession(opt SessionOpt) (*Session, error) {
 		opt.OverwriteSubStatus = true
 	}
 
-	im.Lock()
+	// Discard stop request that came after the previous CSV was loaded.
+	select {
+	case <-im.stop:
+	default:
+	}
+
 	im.status = Status{Status: StatusImporting,
 		Name:   opt.Filename,
 		logBuf: bytes.NewBuffer(nil)}
-	im.Unlock()
 
 	s := &Session{
 		im:       im,
@@ -242,16 +268,10 @@ func (im *Importer) getStatus() string {
 	return status
 }
 
-// isDone returns true if the importer is working (importing|stopping).
+// isDone returns true if the importer is no longer working.
 func (im *Importer) isDone() bool {
-	s := true
-	im.RLock()
-	if im.getStatus() == StatusImporting || im.getStatus() == StatusStopping {
-		s = false
-	}
-	im.RUnlock()
-
-	return s
+	s := im.getStatus()
+	return s != StatusImporting && s != StatusStopping
 }
 
 // incrementImportCount sets the Importer's "imported" counter.
@@ -314,29 +334,45 @@ func (s *Session) Start() {
 			break
 		}
 
+		skipped := false // fork
 		if s.opt.Mode == ModeSubscribe {
 			// fork: the upsert reports subscribers of other brands whose name and
-			// attributes it left alone.
+			// attributes it left alone. No row: an existing subscriber outside
+			// the permitted lists (upstream's RowsAffected() == 0).
 			var (
 				rUUID string
 				rID   int
 				kept  bool
 			)
-			err = stmt.QueryRow(uu, sub.Email, sub.Name, sub.Attribs, pq.Array(listIDs), s.opt.SubStatus, s.opt.OverwriteUserInfo, s.opt.OverwriteSubStatus).Scan(&rUUID, &rID, &kept)
+			err = stmt.QueryRow(uu, sub.Email, sub.Name, sub.Attribs, pq.Array(listIDs), s.opt.SubStatus, s.opt.OverwriteUserInfo, s.opt.OverwriteSubStatus, pq.Array(s.opt.PermittedListIDs)).Scan(&rUUID, &rID, &kept)
+			if errors.Is(err, sql.ErrNoRows) {
+				err, skipped = nil, true
+			}
 			if err == nil && kept {
 				s.log.Printf("existing, not overwritten: %s", sub.Email)
 			}
-			if err == nil && len(sub.Tags) > 0 && s.opt.TagFn != nil { // fork
+			if err == nil && !skipped && len(sub.Tags) > 0 && s.opt.TagFn != nil { // fork
 				err = s.opt.TagFn(tx, rID, sub.Tags)
 			}
 		} else if s.opt.Mode == ModeBlocklist {
-			_, err = stmt.Exec(uu, sub.Email, sub.Name, sub.Attribs)
+			_, err = stmt.Exec(uu, sub.Email, sub.Name, sub.Attribs) // fork: no RowsAffected() check (see below)
 		}
 		if err != nil {
 			s.log.Printf("error executing insert: %v", err)
 			tx.Rollback()
 			break
 		}
+
+		// Skip blocklist queries membership check as the count can be 0.
+		if s.opt.Mode == ModeSubscribe && skipped { // fork: QueryRow (above)
+			s.log.Printf("skipping '%s': subscriber outside permitted lists", sub.Email)
+			if cur == 0 {
+				tx.Rollback()
+			}
+
+			continue
+		}
+
 		cur++
 		total++
 
@@ -352,6 +388,16 @@ func (s *Session) Start() {
 
 			cur = 0
 		}
+	}
+
+	// On a failed load, rollback the pending db transaction.
+	if s.failed.Load() {
+		if tx != nil {
+			tx.Rollback()
+		}
+		s.im.setStatus(StatusFailed)
+		s.im.sendNotif(StatusFailed)
+		return
 	}
 
 	// Queue's closed and there's nothing left to commit.
@@ -400,7 +446,8 @@ func (s *Session) ExtractZIP(srcPath string, maxCSVs int) (string, []string, err
 	failed := true
 	defer func() {
 		if failed {
-			s.im.setStatus(StatusFailed)
+			s.failed.Store(true)
+			close(s.subQueue)
 		}
 	}()
 
@@ -417,7 +464,14 @@ func (s *Session) ExtractZIP(srcPath string, maxCSVs int) (string, []string, err
 		return "", nil, err
 	}
 
-	files := make([]string, 0, len(z.File))
+	defer func() {
+		if failed {
+			os.RemoveAll(dir)
+		}
+	}()
+
+	var extracted int64
+	files := make([]string, 0, maxCSVs)
 	for _, f := range z.File {
 		fName := f.FileInfo().Name()
 
@@ -436,6 +490,9 @@ func (s *Session) ExtractZIP(srcPath string, maxCSVs int) (string, []string, err
 		// Sanitize the file name to prevent ZIP slip path traversal.
 		fName = filepath.Base(fName)
 
+		if f.UncompressedSize64 > uint64(maxExtractedBytes-extracted) {
+			return "", nil, errZIPTooLarge
+		}
 		s.log.Printf("extracting '%s'", fName)
 		src, err := f.Open()
 		if err != nil {
@@ -451,14 +508,19 @@ func (s *Session) ExtractZIP(srcPath string, maxCSVs int) (string, []string, err
 		}
 		defer out.Close()
 
-		if _, err := io.Copy(out, src); err != nil {
+		n, err := io.Copy(out, io.LimitReader(src, maxExtractedBytes-extracted+1))
+		extracted += n
+		if err == nil && extracted > maxExtractedBytes {
+			err = errZIPTooLarge
+		}
+		if err != nil {
 			s.log.Printf("error extracting to '%s/%s': '%v'", dir, fName, err)
 			return "", nil, err
 		}
 		s.log.Printf("extracted '%s'", fName)
 
 		files = append(files, fName)
-		if len(files) > maxCSVs {
+		if len(files) >= maxCSVs {
 			s.log.Printf("won't extract any more files. Maximum is %d", maxCSVs)
 			break
 		}
@@ -483,15 +545,15 @@ func (s *Session) LoadCSV(srcPath string, delim rune) error {
 	// returns at one of the many possible errors.
 	failed := true
 	defer func() {
-		if failed {
-			s.im.setStatus(StatusFailed)
-		}
+		s.failed.Store(failed)
+		close(s.subQueue)
 	}()
 
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
+	defer f.Close()
 
 	// Count the total number of lines in the file. This doesn't distinguish
 	// between "blank" and non "blank" lines, and is only used to derive
@@ -513,11 +575,12 @@ func (s *Session) LoadCSV(srcPath string, delim rune) error {
 
 	// Rewind, now that we've done a linecount on the same handler.
 	_, _ = f.Seek(0, 0)
-	rd := csv.NewReader(f)
+	input := &rowReader{Reader: f}
+	rd := csv.NewReader(input)
 	rd.Comma = delim
 
 	// Read the header.
-	csvHdr, err := rd.Read()
+	csvHdr, err := input.ReadRow(rd)
 	if err != nil {
 		s.log.Printf("error reading header from '%s': '%v'", srcPath, err)
 		return err
@@ -541,17 +604,16 @@ func (s *Session) LoadCSV(srcPath string, delim rune) error {
 		select {
 		case <-s.im.stop:
 			failed = false
-			close(s.subQueue)
 			s.log.Println("stop request received")
 			return nil
 		default:
 		}
 
-		cols, err := rd.Read()
+		cols, err := input.ReadRow(rd)
 		if err == io.EOF {
 			break
 		} else if err != nil {
-			if err, ok := err.(*csv.ParseError); ok && err.Err == csv.ErrFieldCount {
+			if parseErr, ok := err.(*csv.ParseError); ok && parseErr.Err == csv.ErrFieldCount {
 				s.log.Printf("skipping line %d. %v", i, err)
 				continue
 			} else {
@@ -620,7 +682,6 @@ func (s *Session) LoadCSV(srcPath string, delim rune) error {
 		s.subQueue <- sub
 	}
 
-	close(s.subQueue)
 	failed = false
 
 	return nil
@@ -628,17 +689,21 @@ func (s *Session) LoadCSV(srcPath string, delim rune) error {
 
 // Stop sends a signal to stop the existing import.
 func (im *Importer) Stop() {
-	if im.getStatus() != StatusImporting {
-		im.Lock()
+	im.Lock()
+	defer im.Unlock()
+
+	if im.status.Status == StatusStopping {
+		return
+	}
+	if im.status.Status != StatusImporting {
 		im.status = Status{Status: StatusNone}
-		im.Unlock()
 
 		return
 	}
 
 	select {
 	case im.stop <- true:
-		im.setStatus(StatusStopping)
+		im.status.Status = StatusStopping
 	default:
 	}
 }
@@ -800,4 +865,30 @@ func makeDomainMap(domains []string) (map[string]struct{}, bool) {
 	}
 
 	return out, hasWildCards
+}
+
+func (r *rowReader) ReadRow(csvReader *csv.Reader) ([]string, error) {
+	r.offset = csvReader.InputOffset()
+	record, err := csvReader.Read()
+	if csvReader.InputOffset()-r.offset > maxRecordBytes {
+		return nil, errRecordTooLarge
+	}
+
+	return record, err
+}
+
+func (r *rowReader) Read(p []byte) (int, error) {
+	remaining := int64(maxRecordBytes+1) - (r.read - r.offset)
+	if remaining <= 0 {
+		return 0, errRecordTooLarge
+	}
+
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
+	}
+
+	n, err := r.Reader.Read(p)
+	r.read += int64(n)
+
+	return n, err
 }

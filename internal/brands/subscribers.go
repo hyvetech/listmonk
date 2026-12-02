@@ -24,12 +24,14 @@ type Subscribers struct {
 		InBrand           *sqlx.Stmt `query:"subscriber-in-brand"`
 		InOtherBrand      *sqlx.Stmt `query:"subscriber-in-other-brand"`
 		SubscribersBrands *sqlx.Stmt `query:"subscribers-brands"`
+		HasLists          *sqlx.Stmt `query:"has-brand-subscriber-lists"`
 		Remove            *sqlx.Stmt `query:"remove-brand-subscribers"`
 		Unsubscribe       *sqlx.Stmt `query:"unsubscribe-brand-subscribers"`
 		UnsubUnconfirmed  *sqlx.Stmt `query:"unsubscribe-brand-unconfirmed"`
 		UnsubCampaign     *sqlx.Stmt `query:"unsubscribe-brand-campaign"`
 		CampaignIDs       *sqlx.Stmt `query:"get-brand-campaign-ids"`
 		DeleteActivity    *sqlx.Stmt `query:"delete-brand-subscriber-activity"`
+		DeleteBounces     *sqlx.Stmt `query:"delete-brand-subscriber-bounces"`
 		Charts            *sqlx.Stmt `query:"get-brand-subscriber-charts"`
 		Export            *sqlx.Stmt `query:"export-brand-subscriber-data"`
 		DashboardCounts   *sqlx.Stmt `query:"get-brand-dashboard-counts"`
@@ -62,6 +64,24 @@ func (s *Subscribers) InBrand(subID, brandID int) (bool, error) {
 	var ok bool
 	err := s.q.InBrand.Get(&ok, subID, brandID)
 	return ok, err
+}
+
+// HasLists is core.HasSubscriberLists in a brand view: requireAll asks
+// for permission on every one of the subscriber's lists in the brand, not
+// on lists in other brands.
+func (s *Subscribers) HasLists(brandID int, subIDs, listIDs []int, requireAll bool) (map[int]bool, error) {
+	var res []struct {
+		SubID int  `db:"subscriber_id"`
+		Has   bool `db:"has"`
+	}
+	if err := s.q.HasLists.Select(&res, pq.Array(subIDs), pq.Array(listIDs), requireAll, brandID); err != nil {
+		return nil, err
+	}
+	out := make(map[int]bool, len(res))
+	for _, r := range res {
+		out[r.SubID] = r.Has
+	}
+	return out, nil
 }
 
 // InOtherBrand reports whether a subscriber belongs to any brand other
@@ -132,6 +152,12 @@ func (s *Subscribers) BrandCampaigns(brandID int, campIDs []int) (map[int]bool, 
 	return out, nil
 }
 
+// DeleteBounces deletes a subscriber's bounces on the brand's campaigns.
+func (s *Subscribers) DeleteBounces(brandID, subID int) error {
+	_, err := s.q.DeleteBounces.Exec(subID, brandID)
+	return err
+}
+
 // DeleteActivity deletes a subscriber's views ("campaign_views") or clicks
 // ("link_clicks") on the brand's campaigns.
 func (s *Subscribers) DeleteActivity(brandID, subID int, typ string) error {
@@ -140,23 +166,25 @@ func (s *Subscribers) DeleteActivity(brandID, subID int, typ string) error {
 }
 
 // Charts returns a subscriber's weekly views and clicks on the brand's
-// campaigns, in the shape of upstream's get-subscriber-charts.
-func (s *Subscribers) Charts(brandID, subID int) (types.JSONText, error) {
+// campaigns, in the shape of upstream's get-subscriber-charts. allLists and
+// listIDs are upstream's list permission filter.
+func (s *Subscribers) Charts(brandID, subID int, allLists bool, listIDs []int) (types.JSONText, error) {
 	var out types.JSONText
-	err := s.q.Charts.Get(&out, subID, brandID)
+	err := s.q.Charts.Get(&out, subID, brandID, allLists, pq.Array(listIDs))
 	return out, err
 }
 
 // Export returns a subscriber's export data limited to the brand: the
 // shared profile, the brand's subscriptions, and views and clicks on the
-// brand's campaigns. Either id or uuid identifies the subscriber.
-func (s *Subscribers) Export(brandID, id int, uuid string) (models.SubscriberExportProfile, error) {
+// brand's campaigns. Either id or uuid identifies the subscriber. allLists
+// and listIDs are upstream's list permission filter.
+func (s *Subscribers) Export(brandID, id int, uuid string, allLists bool, listIDs []int) (models.SubscriberExportProfile, error) {
 	var uu any // NULL rather than '' when exporting by ID.
 	if uuid != "" {
 		uu = uuid
 	}
 	var out models.SubscriberExportProfile
-	err := s.q.Export.Get(&out, id, uu, brandID)
+	err := s.q.Export.Get(&out, id, uu, brandID, allLists, pq.Array(listIDs))
 	return out, err
 }
 

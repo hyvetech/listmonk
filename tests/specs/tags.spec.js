@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { resetDB } from '../helpers.js';
+import { resetDB, signedURL } from '../helpers.js';
 
 // Fork Phase 5: brand-scoped subscriber tags.
 
@@ -37,7 +37,7 @@ test.describe('Tags', () => {
   let subs; // Subscribers seeded in the default brand, by e-mail.
 
   test.beforeAll(async ({ browser }) => {
-    await resetDB(browser);
+    await resetDB(browser, { publicAPI: true }); // fork: specs post to /api/public/subscription
   });
 
   async function setup(page) {
@@ -243,7 +243,7 @@ test.describe('Tags', () => {
     const sub = (await data(await page.request.get('/api/subscribers', { params: { query: "subscribers.email = 'form-tags@example.com'" } }))).results[0];
     expect(await tagNames(page, sub.id, 0)).toEqual([]);
 
-    const confirmed = await page.request.post(`/subscription/optin/${sub.uuid}`, { form: { confirm: 'true' } });
+    const confirmed = await page.request.post(signedURL(`/subscription/optin/${sub.uuid}?l=${optin.uuid}`), { form: { confirm: 'true' } });
     expect(confirmed.ok()).toBeTruthy();
     expect(await tagNames(page, sub.id, 0)).toEqual(['Buyer']);
     expect((await data(await inBrand(page, def.id).get('/api/tags'))).map((t) => t.name)).not.toContain('Unknown');

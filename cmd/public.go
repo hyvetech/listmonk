@@ -9,7 +9,9 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +27,10 @@ import (
 
 const (
 	tplMessage = "message"
+
+	// subManageLinkTTL is the  validity of the link e-mailed to subscribers
+	// for managing their prefs and data.
+	subManageLinkTTL = time.Hour
 )
 
 // pubTplRenderer wraps public templates for echo.
@@ -101,12 +107,17 @@ type unsubTpl struct {
 	publicTpl
 	Subscriber       models.Subscriber
 	Subscriptions    []models.Subscription
-	SubUUID          string
+	UnsubURL         string
+	ManageURL        string
+	ExportURL        string
+	WipeURL          string
 	AllowBlocklist   bool
 	AllowExport      bool
 	AllowWipe        bool
 	AllowPreferences bool
+	AllowManage      bool
 	ShowManage       bool
+	ShowManageReq    bool
 }
 
 type optinReq struct {
@@ -145,6 +156,11 @@ var (
 
 // Render executes and renders a template for echo.
 func (t *pubTplRenderer) Render(c *echo.Context, w io.Writer, name string, data any) error {
+	// Auth confirmations and errors use the public admin layout.
+	if name == tplMessage && (strings.HasPrefix(c.Path(), "/admin/") || strings.HasPrefix(c.Path(), "/auth/")) {
+		name = "admin-public-message"
+	}
+
 	d := tplData{
 		SiteName:            t.SiteName,
 		RootURL:             t.RootURL,
@@ -276,15 +292,22 @@ func (a *App) ViewCampaignMessage(c *echo.Context) error {
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorFetchingCampaign")))
 	}
 
-	// Render the message body.
-	msg, err := a.manager.NewCampaignMessage(&camp, sub)
+	// Get the expiry validated by hasSignedURL() and use that again in the preview's signed URLs.
+	expiry := c.Get("linkExpiry").(time.Time)
+
+	msg, err := a.manager.NewCampaignMessage(&camp, sub, expiry)
 	if err != nil {
 		a.log.Printf("error rendering message: %v", err)
 		return c.Render(http.StatusInternalServerError, tplMessage,
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorFetchingCampaign")))
 	}
 
-	return c.HTML(http.StatusOK, string(msg.Body()))
+	if camp.ContentType == models.CampaignContentTypePlain {
+		c.Response().Header().Set("X-Content-Type-Options", "nosniff")
+		return c.String(http.StatusOK, string(msg.Body()))
+	}
+
+	return renderSandboxedHTML(c, string(msg.Body()))
 }
 
 // SubscriptionPage renders the subscription management page and handles unsubscriptions.
@@ -292,36 +315,57 @@ func (a *App) ViewCampaignMessage(c *echo.Context) error {
 func (a *App) SubscriptionPage(c *echo.Context) error {
 	var (
 		subUUID       = c.Param("subUUID")
-		showManage, _ = strconv.ParseBool(c.FormValue("manage"))
+		showManage, _ = strconv.ParseBool(c.QueryParam("manage"))
 	)
 
-	// Get the subscriber from the DB.
-	s, err := a.core.GetSubscriber(0, subUUID, "")
-	if err != nil {
-		return c.Render(http.StatusInternalServerError, tplMessage,
-			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorProcessingRequest")))
+	s := c.Get("subscriber").(models.Subscriber)
+
+	// Get the expiry validated by hasSignedURL() and use that again in the preview's signed URLs.
+	expiry := c.Get("linkExpiry").(time.Time)
+
+	pu := a.publicURLs(c) // fork: the brand host's links
+	unsubURL := fmt.Sprintf(pu.UnsubURL, c.Param("campUUID"), subUUID)
+	manageURL := fmt.Sprintf(pu.ManageURL, c.Param("campUUID"), subUUID)
+	if lists := (url.Values{"l": c.QueryParams()["l"]}).Encode(); lists != "" {
+		unsubURL += "?" + lists
+		manageURL += "&" + lists
 	}
 
 	// Prepare the public template.
 	out := unsubTpl{
 		Subscriber:       s,
-		SubUUID:          subUUID,
+		UnsubURL:         pu.Signer.Sign(unsubURL, expiry),  // fork: pu
+		ManageURL:        pu.Signer.Sign(manageURL, expiry), // fork: pu
 		publicTpl:        publicTpl{Title: a.i18n.T("public.unsubscribeTitle")},
 		AllowBlocklist:   a.cfg.Privacy.AllowBlocklist,
 		AllowExport:      a.cfg.Privacy.AllowExport,
 		AllowWipe:        a.cfg.Privacy.AllowWipe,
 		AllowPreferences: a.cfg.Privacy.AllowPreferences,
+		AllowManage:      a.allowSubManage(),
 	}
 
 	// If the subscriber is blocklisted, throw an error.
-	if s.Status == models.SubscriberStatusBlockListed {
+	if !showManage && s.Status == models.SubscriberStatusBlockListed {
 		return c.Render(http.StatusOK, tplMessage, makeMsgTpl(a.i18n.T("public.noSubTitle"), "", a.i18n.Ts("public.blocklisted")))
 	}
 
-	// Only show preference management if it's enabled in settings.
-	if a.cfg.Privacy.AllowPreferences {
-		out.ShowManage = showManage
+	// Managing prefs and data requires the link e-mailed to the subscriber.
+	if showManage && out.AllowManage {
+		if authExp, ok := a.urlCfg.Signer.VerifyAuth(c.Request().URL); ok {
+			out.ShowManage = true
+			out.ExportURL = pu.Signer.SignAuth(pu.RootURL+"/subscription/export/"+subUUID, authExp) // fork: pu
+			out.WipeURL = pu.Signer.SignAuth(pu.RootURL+"/subscription/wipe/"+subUUID, authExp)     // fork: pu
+		} else if c.Request().URL.Query().Has("auth") {
+			// Invalid or expired e-mailed link.
+			return c.Render(http.StatusForbidden, tplMessage,
+				makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("users.invalidRequest")))
+		} else {
+			out.ShowManageReq = true
+		}
+	}
 
+	// Get the subscriber's lists for managing preferences.
+	if out.ShowManage && a.cfg.Privacy.AllowPreferences {
 		// Get the subscriber's lists from the DB to render in the template.
 		subs, err := a.core.GetSubscriptions(0, subUUID, false)
 		if err != nil {
@@ -343,16 +387,18 @@ func (a *App) SubscriptionPage(c *echo.Context) error {
 	return c.Render(http.StatusOK, "subscription", out)
 }
 
-// SubscriptionPrefs renders the subscription management page and
-// s unsubscriptions. This is the view that {{ UnsubscribeURL }} in
-// campaigns link to.
+// SubscriptionPrefs handles unsubscribe, management, pref update requests.
 func (a *App) SubscriptionPrefs(c *echo.Context) error {
+	manage, _ := strconv.ParseBool(c.QueryParam("manage"))
+	if manage && c.FormValue("action") == "request-manage" {
+		return a.sendSubManageLink(c)
+	}
+
 	// Read the form.
 	var req struct {
 		Name      string   `form:"name" json:"name"`
 		ListUUIDs []string `form:"l" json:"list_uuids"`
 		Blocklist bool     `form:"blocklist" json:"blocklist"`
-		Manage    bool     `form:"manage" json:"manage"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return c.Render(http.StatusBadRequest, tplMessage,
@@ -365,8 +411,21 @@ func (a *App) SubscriptionPrefs(c *echo.Context) error {
 		subUUID   = c.Param("subUUID")
 		blocklist = a.cfg.Privacy.AllowBlocklist && req.Blocklist
 	)
-	if !req.Manage || blocklist {
-		if err := a.core.UnsubscribeByCampaign(subUUID, campUUID, blocklist, campUUID == dummyUUID); err != nil {
+	if (manage || blocklist) && !a.hasManageAuth(c) {
+		return c.Render(http.StatusForbidden, tplMessage,
+			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("users.invalidRequest")))
+	}
+
+	if !manage || blocklist {
+		var err error
+		if listUUIDs := c.QueryParams()["l"]; campUUID == dummyUUID && len(listUUIDs) > 0 && !blocklist {
+			sub := c.Get("subscriber").(models.Subscriber)
+			err = a.core.UnsubscribeLists([]int{sub.ID}, nil, listUUIDs)
+		} else {
+			err = a.core.UnsubscribeByCampaign(subUUID, campUUID, blocklist, campUUID == dummyUUID)
+		}
+
+		if err != nil {
 			return c.Render(http.StatusInternalServerError, tplMessage,
 				makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("public.errorProcessingRequest")))
 		}
@@ -388,13 +447,7 @@ func (a *App) SubscriptionPrefs(c *echo.Context) error {
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("globals.messages.invalidName")))
 	}
 
-	// Get the subscriber from the DB.
-	sub, err := a.core.GetSubscriber(0, subUUID, "")
-	if err != nil {
-		return c.Render(http.StatusInternalServerError, tplMessage,
-			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("globals.messages.notFound",
-				"name", a.i18n.T("globals.terms.subscriber"))))
-	}
+	sub := c.Get("subscriber").(models.Subscriber)
 	sub.Name = req.Name
 
 	// Update the subscriber properties in the DB.
@@ -445,10 +498,17 @@ func (a *App) OptinPage(c *echo.Context) error {
 	var (
 		subUUID    = c.Param("subUUID")
 		confirm, _ = strconv.ParseBool(c.FormValue("confirm"))
-		req        optinReq
+		req        = optinReq{ListUUIDs: c.QueryParams()["l"]}
 	)
-	if err := c.Bind(&req); err != nil {
-		return err
+
+	// Older opt-in forms submit list IDs in the body while signed links must
+	// use only the list IDs covered by the URL signature.
+	if !a.urlCfg.Signer.Enabled() {
+		if err := c.Bind(&req); err != nil {
+			return err
+		}
+	} else if len(req.ListUUIDs) == 0 {
+		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("globals.messages.invalidUUID"))
 	}
 
 	// Validate list UUIDs if there are incoming UUIDs in the request.
@@ -499,8 +559,8 @@ func (a *App) confirmOptinSubscription(c *echo.Context, subUUID string, listUUID
 	if a.cfg.Privacy.RecordOptinIP {
 		if h := c.Request().Header.Get("X-Forwarded-For"); h != "" {
 			meta["optin_ip"] = h
-		} else if h := c.Request().RemoteAddr; h != "" {
-			meta["optin_ip"] = strings.Split(h, ":")[0]
+		} else if h, _, err := net.SplitHostPort(c.Request().RemoteAddr); err == nil {
+			meta["optin_ip"] = h
 		}
 	}
 
@@ -630,7 +690,7 @@ func (a *App) SubscriptionForm(c *echo.Context) error {
 // PublicSubscription handles subscription requests coming from public
 // API calls.
 func (a *App) PublicSubscription(c *echo.Context) error {
-	if !a.cfg.EnablePublicSubPage {
+	if !a.cfg.EnablePublicSubAPI {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("public.invalidFeature"))
 	}
 
@@ -722,7 +782,7 @@ func (a *App) SelfExportSubscriberData(c *echo.Context) error {
 	// list subscriptions, campaign views, and link clicks. Names of
 	// private lists are replaced with "Private list".
 	subUUID := c.Param("subUUID")
-	data, b, err := a.exportSubscriberData(0, 0, subUUID, a.cfg.Privacy.Exportable) // fork: replaced by BrandSelfExport on brand hosts
+	data, b, err := a.exportSubscriberData(0, 0, subUUID, a.cfg.Privacy.Exportable, true, nil) // fork: replaced by BrandSelfExport on brand hosts
 	if err != nil {
 		a.log.Printf("error exporting subscriber data: %s", err)
 		return c.Render(http.StatusInternalServerError, tplMessage,
@@ -817,8 +877,8 @@ func drawTransparentImage(h, w int) []byte {
 }
 
 // processSubForm processes an incoming form/public API subscription request.
-// The bool indicates whether there was subscription to an optin list so that
-// an appropriate message can be shown.
+// The bool indicates whether the requested lists include a double opt-in list,
+// independent of the subscriber's current membership or confirmation status.
 func (a *App) processSubForm(c *echo.Context) (bool, error) {
 	if a.fork != nil { // fork: always; brand hosts serve every public page
 		return a.brandProcessSubForm(c)
@@ -860,19 +920,24 @@ func (a *App) processSubForm(c *echo.Context) (bool, error) {
 	listUUIDs := pq.StringArray(req.FormListUUIDs)
 
 	// Fetch the list types and ensure that they are not private.
-	listTypes, err := a.core.GetListTypes(nil, req.FormListUUIDs)
+	lists, err := a.core.GetListsByOptin(nil, req.FormListUUIDs, "")
 	if err != nil {
 		return false, echo.NewHTTPError(http.StatusInternalServerError, fmt.Sprintf("%s", err.(*echo.HTTPError).Message))
 	}
 
-	for _, t := range listTypes {
-		if t == models.ListTypePrivate {
+	hasOptin := false
+	for _, l := range lists {
+		if l.Type == models.ListTypePrivate {
 			return false, echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("globals.messages.invalidUUID"))
+		}
+
+		if l.Optin == models.ListOptinDouble {
+			hasOptin = true
 		}
 	}
 
 	// Insert the subscriber into the DB.
-	_, hasOptin, err := a.core.InsertSubscriber(models.Subscriber{
+	_, _, err = a.core.InsertSubscriber(models.Subscriber{
 		Name:   req.Name,
 		Email:  req.Email,
 		Status: models.SubscriberStatusEnabled,
@@ -893,7 +958,7 @@ func (a *App) processSubForm(c *echo.Context) (bool, error) {
 		}
 
 		// Update the subscriber's subscriptions in the DB.
-		_, hasOptin, err := a.core.UpdateSubscriberWithLists(sub.ID, sub, nil, listUUIDs, false, false, true, nil, true)
+		_, _, err = a.core.UpdateSubscriberWithLists(sub.ID, sub, nil, listUUIDs, false, false, true, nil, true)
 		if err == nil {
 			return hasOptin, nil
 		}
@@ -905,4 +970,44 @@ func (a *App) processSubForm(c *echo.Context) (bool, error) {
 		return false, echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("%s", e.Message))
 	}
 	return false, echo.NewHTTPError(http.StatusInternalServerError, a.i18n.T("public.errorProcessingRequest"))
+}
+
+// sendSubManageLink e-mails the subscriber a short-lived signed link to manage their preferences and data.
+func (a *App) sendSubManageLink(c *echo.Context) error {
+	if !a.allowSubManage() {
+		return c.Render(http.StatusBadRequest, tplMessage,
+			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.invalidFeature")))
+	}
+
+	sub := c.Get("subscriber").(models.Subscriber)
+
+	// Allow one e-mail per subscriber per throttled window.
+	if a.throttle.Set(manageThrottleKey(c, sub.Email)) { // fork: per brand
+		pu := a.publicURLs(c)          // fork: the brand host's link
+		from, logo := a.brandSender(c) // fork: the brand's From and logo
+		data := subManageData{
+			ManageURL: pu.Signer.SignAuth(fmt.Sprintf(pu.ManageURL, c.Param("campUUID"), sub.UUID), time.Now().Add(subManageLinkTTL)),
+			IP:        c.RealIP(),
+			UserAgent: c.Request().UserAgent(),
+			logo:      logo,
+		}
+
+		if err := notifs.NotifyFrom(from, []string{sub.Email}, a.i18n.T("public.managePrefs"), notifs.TplSubscriberManage, data, nil); err != nil {
+			a.log.Printf("error sending manage link e-mail for subscriber %d (%s): %v", sub.ID, sub.UUID, err)
+			return c.Render(http.StatusInternalServerError, tplMessage, makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.T("public.errorProcessingRequest")))
+		}
+	}
+
+	return c.Render(http.StatusOK, tplMessage, makeMsgTpl(a.i18n.T("public.managePrefs"), "", a.i18n.T("public.manageLinkSent")))
+}
+
+// hasManageAuth reports whether the request URL is a valid management link e-mailed by sendSubManageLink().
+func (a *App) hasManageAuth(c *echo.Context) bool {
+	_, ok := a.urlCfg.Signer.VerifyAuth(c.Request().URL)
+	return ok
+}
+
+// allowSubManage reports whether any of the subscriber preference or data management features are enabled.
+func (a *App) allowSubManage() bool {
+	return a.cfg.Privacy.AllowPreferences || a.cfg.Privacy.AllowBlocklist || a.cfg.Privacy.AllowExport || a.cfg.Privacy.AllowWipe
 }

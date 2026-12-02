@@ -100,6 +100,7 @@ func initFork(db *sqlx.DB, u *UrlConfig, ko *koanf.Koanf) *forkApp {
 	def := manager.CampaignURLs{
 		RootURL:      u.RootURL,
 		UnsubURL:     u.UnsubURL,
+		ManageURL:    u.ManageURL,
 		OptinURL:     u.OptinURL,
 		MessageURL:   u.MessageURL,
 		ViewTrackURL: u.ViewTrackURL,
@@ -180,6 +181,24 @@ func forkAdminURL(ko *koanf.Koanf) string {
 		return u
 	}
 	return strings.TrimRight(ko.String("app.root_url"), "/")
+}
+
+// forkOIDCRedirectURL is the OIDC redirect URL: upstream's
+// security.oidc.redirect_url setting, defaulting to the admin URL, where
+// /auth/oidc is served. Upstream's default ({root URL}/auth/oidc, which the
+// v7.0.0 migration fills in) counts as unset when an admin URL is set, as
+// the root URL is then a brand host that doesn't serve /auth.
+func forkOIDCRedirectURL(ko *koanf.Koanf) string {
+	const p = "/auth/oidc"
+	set := strings.TrimSpace(ko.String("security.oidc.redirect_url"))
+	admin, ok := adminURLSetting(ko)
+	if set != "" && !(ok && set == strings.TrimRight(ko.String("app.root_url"), "/")+p) {
+		return set
+	}
+	if !ok {
+		admin = strings.TrimRight(ko.String("app.root_url"), "/")
+	}
+	return admin + p
 }
 
 // adminURLSetting returns the normalised app.admin_url and whether it is

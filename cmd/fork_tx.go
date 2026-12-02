@@ -57,7 +57,7 @@ func (a *App) checkTxBrand(c *echo.Context, m models.TxMessage) (models.TxMessag
 		}
 	}
 	if len(ids) > 0 {
-		if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, ids); err != nil {
+		if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, ids, false); err != nil {
 			return m, err
 		}
 	}
@@ -72,7 +72,7 @@ func (a *App) bounceInScope(next echo.HandlerFunc) echo.HandlerFunc {
 		if !u.BrandScoped() {
 			return next(c)
 		}
-		b, err := a.core.GetBounce(getID(c))
+		b, err := a.core.GetBounce(getID(c), true, nil) // the handler checks list permissions
 		if err != nil {
 			return err
 		}

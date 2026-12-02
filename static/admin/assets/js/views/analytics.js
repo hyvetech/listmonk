@@ -2,6 +2,8 @@ import Alpine from 'alpinejs';
 import Chart from 'chart.js/auto';
 
 import { api } from '../main.js';
+import { chartDate, chartThemeColor, lineTooltip } from '../charts.js';
+import { tagAutocomplete, tagNode } from '../tag-selector.js';
 
 const chartColorRed = '#ee7d5b';
 const chartColors = [
@@ -49,28 +51,20 @@ const DEFAULT_LINE = {
     responsive: true,
     lineTension: 0.5,
     maintainAspectRatio: false,
-    interaction: { intersect: false, axis: 'index' },
+    interaction: { intersect: false, mode: 'index' },
     plugins: {
       legend: { display: false },
-      tooltip: {
-        backgroundColor: '#fff',
-        borderColor: '#ddd',
-        borderWidth: 1,
-        bodyColor: '#666',
-        displayColors: true,
-        bodyFont: { size: 15 },
-        bodySpacing: 10,
-        padding: 10,
-        callbacks: {
-          labelColor: (item) => ({
-            backgroundColor: item.dataset.borderColor,
-            borderColor: 'transparent',
-          }),
-        },
-      },
+      tooltip: lineTooltip(undefined, window._analytics?.interval),
     },
     scales: {
-      x: { grid: { display: false } },
+      x: {
+        grid: { display: false },
+        ticks: {
+          font: { size: 10 },
+          color: chartThemeColor('muted-foreground'),
+          callback(value) { return chartDate(this.getLabelForValue(value), window._analytics?.interval); },
+        },
+      },
       y: { grid: { display: false }, ticks: { precision: 0 } },
     },
   },
@@ -106,7 +100,7 @@ const DEFAULT_BAR = {
 // Zero-pad a number to two digits.
 const pad = (n) => String(n).padStart(2, '0');
 
-// Format a timestamp string into a chart axis label.
+// Format a timestamp string for the date-range inputs and summary.
 function toLabel(s) {
   const d = new Date(s);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -120,14 +114,12 @@ class AnalyticsTag {
   }
 
   toString() {
-    return `#${this.id}: ${this.name}`;
+    return this.name;
   }
 }
 
 // analyticsForm is the Alpine component for the analytics page.
 function analyticsForm(from, to) {
-  let queryTimer = null;
-
   return {
     items: (window._selectedItems || []).map((c) => new AnalyticsTag(c)),
 
@@ -137,14 +129,21 @@ function analyticsForm(from, to) {
     from,
     to,
 
+    // Keep absolute timestamps so unchanged inputs preserve seconds and DST offsets.
+    get fromLocal() { return this.from ? toLabel(this.from).replace(' ', 'T') : ''; },
+    set fromLocal(value) { this.from = value ? new Date(value).toISOString() : ''; },
+    get toLocal() { return this.to ? toLabel(this.to).replace(' ', 'T') : ''; },
+    set toLocal(value) { this.to = value ? new Date(value).toISOString() : ''; },
+
     get rangeLabel() {
       return [this.from, this.to]
-        .map((value) => value ? value.slice(0, 16).replace('T', ' ') : '…')
+        .map((value) => value ? toLabel(value) : '…')
         .join(' – ');
     },
 
     onDateRange(amount, unit) {
       const to = new Date();
+      to.setUTCSeconds(0, 0);
       const from = new Date(to);
       if (unit === 'month') {
         // Clamp to the last day when the target month is short.
@@ -159,38 +158,38 @@ function analyticsForm(from, to) {
         from.setTime(from.getTime() - amount * 60 * 60 * 1000);
       }
 
-      const localDate = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-      this.from = localDate(from);
-      this.to = localDate(to);
+      this.from = from.toISOString();
+      this.to = to.toISOString();
       this.$refs.dates.hidePopover();
       this.$nextTick(() => this.$root.requestSubmit());
     },
 
-    // Populate the selector's suggestions with the resource API.
-    onQuery(el) {
-      clearTimeout(queryTimer);
-      queryTimer = setTimeout(async () => {
-        const ti = el.closest('ot-taginput');
-        const chosen = new Set((ti ? ti.value : []).map((c) => c.id));
-        const params = new URLSearchParams({
-          query: el.value.trim(),
-          order_by: 'created_at',
-          order: 'DESC',
-          no_body: 'true',
-          per_page: '10',
-        });
+    itemNode(item, small = false) {
+      return tagNode(item, window._analyticsResource === 'lists' ? 'list' : 'campaign', small, String(item));
+    },
 
-        try {
-          const data = await api(`analytics.${window._analyticsResource}`, `/${window._analyticsResource}?${params.toString()}`, 'GET');
-          el.list.replaceChildren(...(data.results || [])
-            .filter((c) => !chosen.has(c.id))
-            .map((c) => {
-              const o = new Option(`#${c.id}: ${c.name}`);
-              o.data = new AnalyticsTag(c);
-              return o;
-            }));
-        } catch (err) { /* api() shows a toast. */ }
-      }, 200);
+    autocomplete(el) {
+      tagAutocomplete(el, {
+        render: (item, small) => this.itemNode(item, small),
+        debounce: 200,
+        query: async (q) => {
+          const params = new URLSearchParams({
+            query: q.trim(),
+            order_by: 'created_at',
+            order: 'DESC',
+            no_body: 'true',
+            per_page: '10',
+          });
+
+          try {
+            const data = await api(`analytics.${window._analyticsResource}`, `/${window._analyticsResource}?${params}`, 'GET');
+            return (data.results || []).map((c) => new AnalyticsTag(c));
+          } catch {
+            // api() shows a toast; dismiss suggestions on failure.
+            return [];
+          }
+        },
+      });
     },
   };
 }
@@ -223,7 +222,7 @@ function groupCounts(rows, idKey) {
       groups.set(id, { points: [], total: 0 });
     }
     const group = groups.get(id);
-    group.points.push({ x: toLabel(row.timestamp), y: row.count });
+    group.points.push({ x: row.timestamp, y: row.count });
     group.total += row.count;
   });
   return groups;
@@ -246,6 +245,7 @@ function renderCounts(key, items, rows, unsubscriptions) {
 
   const labels = datasets.map((d) => d.label);
   const totals = items.map((c) => counts.get(c.id)?.total || 0);
+  const sent = items.map((c) => key === 'views' || key === 'clicks' ? 0 : c.sent);
 
   if (unsubscriptions) {
     const label = document.getElementById(`chart-${key}`)?.dataset.extraLabel;
@@ -257,12 +257,13 @@ function renderCounts(key, items, rows, unsubscriptions) {
     })));
   }
 
-  draw(`chart-${key}`, DEFAULT_LINE, { datasets });
+  const dates = [...new Set(datasets.flatMap((d) => d.data.map((p) => p.x)))].sort((a, b) => new Date(a) - new Date(b));
+  draw(`chart-${key}`, DEFAULT_LINE, { labels: dates, datasets });
   const donut = draw(`chart-${key}-donut`, DEFAULT_DONUT, {
     labels,
     datasets: [{
       data: totals,
-      sent: items.map((c) => c.sent),
+      sent,
       backgroundColor: chartColors,
       borderWidth: 6,
     }],
@@ -273,7 +274,7 @@ function renderCounts(key, items, rows, unsubscriptions) {
     legend.querySelectorAll('[data-index]').forEach((item) => {
       const n = Number(item.dataset.index);
       item.querySelector('[data-marker]').style.color = datasets[n].borderColor;
-      item.querySelector('[data-count]').textContent = formatCount(totals[n], items[n].sent);
+      item.querySelector('[data-count]').textContent = formatCount(totals[n], sent[n]);
       const unsubCount = item.querySelector('[data-unsubscription-count]');
       if (unsubCount) {
         unsubCount.textContent = unsubs.get(items[n].id)?.total || 0;

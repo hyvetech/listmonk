@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openMenu, confirm, resetDB, clearMail, getMail } from '../helpers.js';
+import { openMenu, confirm, resetDB, clearMail, getMail, mailHeader } from '../helpers.js';
 
 const BRANDS = '/admin/settings/brands';
 
@@ -147,7 +147,7 @@ test.describe('Brands', () => {
     expect(betaBody).toContain('Beta news');
     expect(betaBody).not.toContain('Opt-in list');
     expect(betaBody).not.toContain('localhost:9000');
-    expect(betaMail.Content.Headers['List-Unsubscribe'][0]).toContain('https://mail.beta.test/');
+    expect(mailHeader(betaMail, 'List-Unsubscribe')).toContain('<https://mail.beta.test/');
 
     const defBody = decode(defMail);
     expect(defBody).toContain('http://localhost:9000/subscription/optin/');

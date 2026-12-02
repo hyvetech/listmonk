@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"strings"
 	txttpl "text/template"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/jmoiron/sqlx/types"
@@ -29,6 +30,13 @@ const (
 	CampaignContentTypeMarkdown = "markdown"
 	CampaignContentTypePlain    = "plain"
 	CampaignContentTypeVisual   = "visual"
+)
+
+// CampOpt is a campaign manager option type.
+type CampOpt int
+
+const (
+	CampPreview CampOpt = iota
 )
 
 // Campaigns represents a slice of Campaigns.
@@ -93,6 +101,9 @@ type Campaign struct {
 	// while sending a campaign.
 	MediaIDs pq.Int64Array `json:"-" db:"media_id"`
 
+	// ListUUIDs for validating opt-in links to the campaign's target lists.
+	ListUUIDs pq.StringArray `json:"-" db:"list_uuids"`
+
 	// Fetched bodies of the attachments.
 	Attachments []Attachment `json:"-" db:"-"`
 
@@ -119,6 +130,28 @@ type CampaignMeta struct {
 	StartedAt null.Time `db:"started_at" json:"started_at"`
 	ToSend    int       `db:"to_send" json:"to_send"`
 	Sent      int       `db:"sent" json:"sent"`
+}
+
+// CampaignActivity summarizes a subscriber's activity in a campaign selection.
+type CampaignActivity struct {
+	ID           int       `db:"id"`
+	Email        string    `db:"email"`
+	Name         string    `db:"name"`
+	Views        int       `db:"views"`
+	Clicks       int       `db:"clicks"`
+	LastActivity time.Time `db:"last_activity"`
+	Total        int       `db:"total"`
+}
+
+// CampaignActivityEvent is a single tracked open or click.
+type CampaignActivityEvent struct {
+	CampaignID      int       `db:"campaign_id"`
+	CampaignSubject string    `db:"campaign_subject"`
+	Campaign        string    `db:"campaign"`
+	Type            string    `db:"type"`
+	URL             string    `db:"url"`
+	CreatedAt       time.Time `db:"created_at"`
+	Total           int       `db:"total"`
 }
 
 // ParsedLists unmarshals the campaign's raw Lists JSON into a slice for
@@ -242,12 +275,24 @@ func (c *Campaign) CompileTemplate(f template.FuncMap) error {
 	}
 	c.Tpl = &tplRenderer{out}
 
+	// Prevent plaintext links from turning '&' into '&amp;' and breaking links.
+	if c.ContentType == CampaignContentTypePlain {
+		plain := txttpl.New(BaseTpl).Funcs(txttpl.FuncMap(f))
+		for _, t := range out.Templates() {
+			if _, err := plain.AddParseTree(t.Name(), t.Tree); err != nil {
+				return fmt.Errorf("error compiling plaintext message: %v", err)
+			}
+		}
+
+		c.Tpl = &tplRenderer{plain}
+	}
+
 	if HasTplExpr(c.AltBody.String) {
 		b := c.AltBody.String
 		for _, r := range regTplFuncs {
 			b = r.regExp.ReplaceAllString(b, r.replace)
 		}
-		bTpl, err := template.New(ContentTpl).Funcs(f).Parse(b)
+		bTpl, err := txttpl.New(ContentTpl).Funcs(txttpl.FuncMap(f)).Parse(b)
 		if err != nil {
 			return fmt.Errorf("error compiling alt plaintext message: %v", err)
 		}

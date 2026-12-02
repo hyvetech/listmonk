@@ -493,3 +493,72 @@ Accepted:
 - `{{ BrandFooter }}` is for HTML bodies; in a plain-text alt body it prints `<br>`.
 - The "All brands" CSV `tags` column (`brand-slug:name`) is for reading; re-importing it into a brand creates tags with those names.
 - A media logo is served from every brand host (shared uploads, as before); only its URL is rewritten.
+
+## Upstream v7.0.0-beta.3 merge (2026-12-01)
+
+Merged upstream `v7.0.0-beta.3` (from beta.1). 18 files conflicted; each is resolved against the rebase checklist in `FORK_CHANGES.md`.
+
+- **Signed subscriber links (upstream):** unsubscribe, preferences, opt-in and view-in-browser links are HMAC-signed and can expire. On a brand they're signed on the brand's root URL (`CampaignURLs.Signer`, `urlsign.WithBasePath`), in campaigns, opt-in e-mails and the public pages (`publicURLs`). New installs have signing on. Upgrades get it off, so links in e-mails already sent keep working; turn it on in Settings → Security when you're ready.
+- **E-mailed management links (upstream):** preferences, "unsubscribe from all", export and wipe now need a short-lived link the subscriber requests by e-mail. On a brand host that e-mail comes from the brand's address and logo, with a link on the brand's host. `BrandSubscriptionPrefs` follows upstream's flow; the opt-in e-mail's unsubscribe link now unsubscribes only the lists it names (within the brand).
+- **List permission fixes (upstream):** they go through the fork's brand-scoped permission methods. Where a fork query replaces upstream's (brand charts, export, bounces), the same list filter is added. Upstream's "access to every list" check for edits counts only the brand's lists in a brand view, so a shared subscriber stays editable there; their shared fields are still protected as before. A brand import may still add another brand's subscriber to its lists (`UnscopedPermittedListIDs`).
+- **OIDC redirect URL (upstream setting):** used when set. Otherwise it's the admin URL. Upstream's root-URL default counts as unset when an admin URL is set.
+- **Per-list archive (upstream):** `/archive/list/:listUUID` on brand hosts lists only the brand's campaigns.
+- Also: subscriber activity in campaign analytics is brand-scoped for `subscribers:get_all`; the e-mail-change verification link uses the admin URL; Go 1.27.3 and the visual email builder build in `docker/Dockerfile.release`; echo v5.4.2 (upstream) replaces the fork's v5.4.1 bump.
+
+Tests:
+- Go: `TestWithBasePath`, `TestCampaignURLsSignedOnBrand`, `TestForkOIDCRedirectURL`, `TestSubscriberHasBrandLists`, `TestSubscriberBrandActivityListPerms`; existing tests updated for the new signatures.
+- Go: `TestSubscriberDeleteBrandBounces`.
+- Playwright: fork specs open subscriber links through `signedURL` (new helper). New: links need a valid signature on brand hosts; e-mailed links are on the brand host, and the management link e-mail comes from the brand; the opt-in unsubscribe link ignores other brands' lists.
+
+Review fixes:
+- Deleting a subscriber's bounces in a brand view deletes only those on the brand's campaigns (with the relaxed "every list" check it could reach another brand's).
+- The management-link e-mail is throttled per brand, so a request on one brand doesn't silently hold back another's.
+
+Fixes from the first Playwright run on the Mac:
+- `PUT /api/settings/automation.enabled` (and the other `automation.*` keys) works again: upstream's single-key update now refuses keys outside `models.Settings`, so the fork validates and saves its own first.
+- The opt-in e-mail's unsubscribe link on a brand host failed with a 500 (the subscriptions lookup was given an empty UUID).
+- Sequence and funnel report date ranges follow upstream's analytics change: absolute timestamps in hidden inputs, local date inputs bound to `fromLocal`/`toLocal`. Without them the date inputs were empty and required, so the form never submitted.
+- `TestConcurrentSenders` waits up to 30s for send results (2s was too short on Docker for Mac).
+- Test-only: upstream's campaign timestamp tests were stale (beta.3 dropped the "All" option); specs posting to `/api/public/subscription` turn it on (off by default since beta.3); the List-Unsubscribe check reads MailHog's raw message, as the signed URL is now folded onto the next line.
+
+**Deploy note:** beta.3 adds `app.enable_public_subscription_api`, off on new installs and on upgrade. `POST /api/public/subscription` returns 400 until it's turned on (Settings → General). The HTML form (`/subscription/form`) isn't affected.
+
+Not fixed here (pre-existing, before this merge): `DELETE /api/bounces`, `DELETE /api/bounces/:id` and `PUT /api/bounces/blocklist` in a brand view filter by the subscriber's lists, not by the bounce's campaign, so a brand can delete bounce rows from another brand's campaigns for a shared subscriber. The blocklist query skips shared subscribers.
+
+## Dashboard: e-mails sent and sending health (2026-12-02)
+
+- **Counting sends:** fork migration `f0015` adds `fork_send_counts` (sent per UTC hour, brand and kind: broadcast or sequence) and a trigger on `campaigns` that adds every rise of `campaigns.sent` to the current hour. The broadcast manager and the sequence sender both raise it, so neither changed. History is filled in once: sequence e-mails at the hour each was sent, broadcasts at the hour their campaign started (upstream never recorded when each went). The counts outlive deleted campaigns.
+- **Hidden campaigns:** campaigns tagged `hidden` are left out of the campaign list, the dashboard and "delete all matching", unless filtered by the `hidden` tag or type "All". For the drip.py leftovers: `UPDATE campaigns SET tags = ARRAY_APPEND(tags, 'hidden') WHERE (name LIKE 'send:%' OR name LIKE 'drip:%') AND NOT 'hidden' = ANY(COALESCE(tags, '{}'));`
+- The first version (a periods table, a line chart and a health panel) was deployed, then redesigned below before publishing.
+
+## Dashboard redesign (2026-12-02)
+
+Modelled on the Amazon SES console and Kit, Mailchimp and Klaviyo dashboards: one range picker for the page, a few headline numbers compared with the previous period, one chart with tabs, performance tables and health.
+
+- **Range picker:** today, 7, 30 and 90 days, 12 months, all time (from the first send), and custom dates. Kept in the URL and remembered in a cookie (`lm_dash_range`). The browser's time zone comes in a cookie (`lm_tz`, set by `dashboard.js`, which reloads once when it changes); days, weeks and months are bucketed in it. Buckets: hours (a day or less), days (up to 92), weeks (up to 400), months.
+- **Headline numbers** (`dashTiles`), each with the change against the previous period of the same length: sent (broadcasts and sequence e-mails), delivered ≈ (sent less bounces; SES delivery notifications aren't collected), bounce rate with complaints (amber from 2% / 0.05%, red at SES's review levels, 5% / 0.1%), open rate ≈ (unique opens with individual tracking, else all opens; labelled approximate), net growth (new subscribers less unsubscribes, each subscriber once per bucket).
+- **Chart:** bars with tabs: sent (stacked), opens (unique and all), bounces and complaints, subscribers (new and unsubscribed), clicks.
+- **Sending health:** a status line (all OK, or what needs attention), automation worker, last e-mail, overdue, failed and retrying sequence e-mails, running and paused campaigns, the server (busy from 85% memory or 80% load, under strain from 95% or a full load), open alerts.
+- **Tables:** sequences (in sequence now, entered, sent, open rate and conversions in the range, last send) and broadcasts started in the range (sent, open and bounce rates; hidden ones left out).
+- **Moved:** upstream's count cards are an audience strip at the bottom; system stats are the collapsible Server card (open when the server is busy), linked from the health panel.
+- **Opens and clicks:** `f0016` adds `fork_event_counts` (opens, unique opens, clicks per UTC hour and brand), filled in from history; `reports.RollUp` adds new rows from cursors when the dashboard is viewed (rows younger than a minute wait, as in the collector), under an advisory lock. Bounces, complaints and subscriptions are counted live (indexed by time).
+- **Tests:** Go `TestParseDashRange`, `TestBucketKeysOddZones` (DST days, Santiago, India), `TestTotalsRates`, `TestDashboardData` (per brand, all brands, previous period, roll-up idempotence), `TestRollUpLag`, `TestDashboardHalfHourZone`, `TestF0016EventCounts`, `TestF0015SendCounts`, `TestDashTiles`; Playwright `dashboard.spec.js`.
+- Time zones: hourly counts are placed by their hour's middle, so in half-hour zones (India) each UTC hour falls wholly in the local day holding most of it. Chart buckets are named by local calendar dates and hours, matching Postgres on DST days (a fall-back day's repeated hour is one bucket; a midnight skipped by DST is still "00:00"). A time zone Postgres doesn't know falls back to UTC.
+- Review notes, accepted: new subscribers and unsubscribes count each subscriber once per bucket, so someone who joins on two days counts twice in the range. A dashboard load rolls up at most 200,000 new opens and clicks per table; the rest wait for the next load.
+- `internal/merge` inserts campaigns with their `sent`, which the f0015 trigger doesn't see; a future merge would need its own `fork_send_counts` rows. Fork migrations need `--upgrade`; `deploy.sh` runs it with the app stopped.
+
+## Dashboard fixes, collapsible sidebar, Automations overview (2026-12-03)
+
+- **Tiles:** five columns on wide screens (three, then two, on narrower ones), compact, with the change against the previous period beside the label.
+- **Open rate:** unique opens now include opens recorded without a subscriber (individual tracking off), one each; they were left out, so installs that had tracked anonymously showed an open rate near zero. `f0017` recounts `fork_event_counts`' unique opens; `RollUp`, the tables' open rates and the overview count the same way.
+- **Tall bars:** a bar more than 10 times the next tallest caps the chart's axis (at 1.5 times the next) and is labelled with its total, so the other days stay readable.
+- **Permissions:** the dashboard's and overview's tables show only sequences on the user's lists and broadcasts the Campaigns page would show; the headline numbers stay brand-wide.
+- **Sidebar:** a button beside the logo collapses it to an icon strip (remembered in `localStorage`, restored before the page is drawn). Names show on hover; a section's icon pops its pages out beside it, closed by Escape or a click elsewhere. Phones keep the slide-in menu.
+- **Automations overview** (`internal/reports/automations.go`, `views/automations.html`), modelled on Kit, ActiveCampaign, Klaviyo and Mailchimp: the range picker (its own cookie, `lm_auto_range`); the worker's status, last run, individual tracking and alerts; tiles (in sequences now with e-mails due in 24 hours, entered with completed, sequence e-mails sent with early exits, conversions with the rate, rule runs with failures); e-mails due in the next hour, day and week, per sequence; each sequence (trigger, list, in it now, entered, completed and converted with rates, sent, open rate, a bar per step of its e-mails in the range, next e-mail); the rules (trigger, runs, failures, last run); the 20 latest sequence events and rule runs. Scoped like the Sequences and Rules pages.
+- **Shared:** the range picker and tiles are partials (`partials/dash-widgets.html`); the time zone cookie is `assets/js/tz-cookie.js`.
+- **Tests:** Go `TestAutomationsData`, `TestDashboardData` (anonymous opens, list-limited tables), `TestF0016EventCounts` (f0017); Playwright `sidebar.spec.js`, and the overview in `automations.spec.js`.
+- **Review fixes:** collapsing applies only from 770px wide (a desktop's choice doesn't change the phone menu), and re-expanding reopens the current page's section; rule numbers use a new `(rule_id, created_at)` index on `rule_runs` (in `f0017`); recent activity looks back 30 days. Accepted: the headline numbers are brand-wide for list-limited users (the tables are limited); completion and conversion rates compare events in the range with entries in it, capped at 100%; opens by a later-deleted subscriber count as anonymous opens.
+- **Sidebar, second pass:** a right border; the arrow sits beside the logo (and beside the blue circle when collapsed); collapsed, the icons are centred in a 4.5rem strip, and hovering or focusing the strip slides the full menu out over the page (after 0.15s, eased) without pinning it; the arrow pins it. Right after collapsing, it stays shut until the pointer leaves. The pop-outs are gone: the slid-out menu shows the sections in place.
+- **Sidebar, third pass:** the strip keeps the page's background (`--body`); the arrow is absolutely placed at the strip's right edge, beside a centred circle, and follows the slid-out menu's edge; icons no longer shrink to nothing in the strip (they were flex items shrinking, so only clipped labels showed); the strip's sections start closed so the slid-out menu doesn't jump, and items widen with the menu on one easing (0.26s, after 0.12s) while labels fade in after it.
+- **Sidebar, fourth pass:** the arrow no longer chases the sliding edge: it stays beside the circle. The menu slides out only when the pointer reaches the menu items (after 0.12s), not the logo row, and stays out while the pointer is anywhere on the sidebar (`data-peek`, set by `fork-sidebar.js`); keyboard focus in the items slides it out too.
+

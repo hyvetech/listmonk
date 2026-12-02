@@ -62,10 +62,8 @@ func (f *forkApp) makeOptinNotifyHook(unsubHeader bool, u *UrlConfig, q *models.
 // sendOptin sends the opt-in e-mail for lists that share a brand.
 func (f *forkApp) sendOptin(sub models.Subscriber, lists []models.List, unsubHeader bool, u *UrlConfig, i *i18n.I18n) error {
 	var (
-		optinFmt = u.OptinURL
-		unsubFmt = u.UnsubURL
-		from     string
-		out      = subOptin{Subscriber: sub, Lists: lists}
+		from string
+		out  = subOptin{Subscriber: sub, Lists: lists}
 	)
 
 	// Every list has a brand. If it isn't loaded, don't send rather than
@@ -77,17 +75,22 @@ func (f *forkApp) sendOptin(sub models.Subscriber, lists []models.List, unsubHea
 		return err
 	}
 	bu := f.resolver.BrandURLs(b)
-	optinFmt, unsubFmt = bu.OptinURL, bu.UnsubURL
+	optinFmt, unsubFmt, manageFmt := bu.OptinURL, bu.UnsubURL, bu.ManageURL
+	signer := brandSigner(u.Signer, b)
 	if len(b.FromAddresses) > 0 {
 		from = b.FromAddresses[0]
 	}
 
+	// As upstream's makeOptinNotifyHook: one expiry for all links, and the
+	// lists in every link.
+	expiry := signer.GetExpiry()
 	qListIDs := url.Values{}
 	for _, l := range lists {
 		qListIDs.Add("l", l.UUID)
 	}
-	out.OptinURL = fmt.Sprintf(optinFmt, sub.UUID, qListIDs.Encode())
-	out.UnsubURL = fmt.Sprintf(unsubFmt, dummyUUID, sub.UUID)
+	out.OptinURL = signer.Sign(fmt.Sprintf(optinFmt, sub.UUID, qListIDs.Encode()), expiry)
+	out.UnsubURL = signer.Sign(fmt.Sprintf(unsubFmt, dummyUUID, sub.UUID)+"?"+qListIDs.Encode(), expiry)
+	out.ManageURL = signer.Sign(fmt.Sprintf(manageFmt, dummyUUID, sub.UUID)+"&"+qListIDs.Encode(), expiry)
 
 	data := brandOptin{subOptin: out, logo: f.resolver.MediaURL(b, b.LogoURL), footer: b.Footer}
 

@@ -1,0 +1,217 @@
+{{- /* fork: the dashboard. A range picker drives the headline numbers
+	(with the change against the previous period), the chart and the
+	sequence and broadcast tables; sending health, the audience counts and
+	the server card are current. Data: cmd/fork_dashboard.go. */ -}}
+{{ define "dashboard-fork" -}}
+{{- $d := .Data -}}
+{{- $f := $d.Dash -}}
+{{- $r := $f.Range -}}
+{{- $c := $d.Counts -}}
+{{- $s := $d.System -}}
+{{- $h := $f.Health -}}
+{{- $L := .L -}}
+<script>
+	window._dashChart = {{ ToJSON $f.Chart }};
+</script>
+
+<header class="page-header dash-header">
+	<h3 class="page-title">{{ LongDate now }}</h3>
+	{{ template "dash-range-picker" (dict "R" $r "Ranges" $f.Ranges "L" $L) }}
+</header>
+
+<div class="vstack gap-6">
+	{{ template "dash-tiles" $f.Tiles }}
+
+	<section class="row">
+		<div class="col-8">
+			<article class="card float">
+				<div class="hstack justify-between">
+					<h5 class="title">{{ $L.T (printf "dashboard.range.%s" $r.Key) }}</h5>
+					<div role="tablist" class="dash-chart-tabs" data-testid="dash-chart-tabs">
+						{{- range list "sent" "opens" "bounces" "subscribers" "clicks" }}
+							<button type="button" role="tab" data-series="{{ . }}" aria-selected="{{ eq . "sent" }}">{{ $L.T (printf "dashboard.chart.%s" .) }}</button>
+						{{- end }}
+					</div>
+				</div>
+				<div class="chart-box">
+					<canvas id="chart-dash"
+						data-labels="{{ ToJSON (dict "broadcast" ($L.T "dashboard.broadcasts") "sequence" ($L.T "dashboard.sequenceEmails") "opens" ($L.T "dashboard.opensAll") "unique_opens" ($L.T "dashboard.opensUniqueLabel") "bounces" ($L.T "globals.terms.bounces") "complaints" ($L.T "dashboard.complaints") "subscribed" ($L.T "dashboard.newSubscribers") "unsubscribed" ($L.T "dashboard.unsubscribes") "clicks" ($L.T "dashboard.chart.clicks")) }}"></canvas>
+				</div>
+			</article>
+		</div>
+
+		<div class="col-4">
+			<article class="card float dashboard-health" data-testid="dashboard-health">
+				<h5 class="title">{{ Icon "activity" }} {{ $L.T "dashboard.health" }}</h5>
+				{{- if $f.Issues }}
+					<div role="alert" data-variant="danger" class="dash-status" data-testid="health-status">
+						{{ Icon "alert-triangle" }} {{ range $i, $k := $f.Issues }}{{ if $i }} · {{ end }}{{ $L.T $k }}{{ end }}
+					</div>
+				{{- else }}
+					<div role="alert" data-variant="success" class="dash-status" data-testid="health-status">{{ Icon "check-circle" }} {{ $L.T "dashboard.allOK" }}</div>
+				{{- end }}
+				<dl class="vstack gap-3">
+					<div class="hstack justify-between" data-testid="health-automation">
+						<dt>{{ $L.T "automation.title" }}</dt>
+						<dd><a href="{{ URI "/admin/automations" }}" class="unstyled
+							{{- if not $f.AutomationOn }} text-warning{{ else if or (not $f.WorkerRunning) $f.WorkerStale }} text-danger{{ end }}">
+							{{- if not $f.AutomationOn }}{{ $L.T "automation.stopped" }}
+							{{- else if not $f.WorkerRunning }}{{ $L.T "dashboard.notStarted" }}
+							{{- else if $f.WorkerStale }}{{ $L.T "dashboard.stalled" }}
+							{{- else }}{{ $L.T "dashboard.running" }}{{ end -}}
+						</a></dd>
+					</div>
+					<div class="hstack justify-between" data-testid="health-last-sent">
+						<dt>{{ $L.T "dashboard.lastSent" }}</dt>
+						<dd class="text-light">
+							{{- if $h.LastSentAt.Valid }}<span title="{{ ExactDate $h.LastSentAt }}">{{ $L.Ts "dashboard.ago" "duration" (Duration $h.LastSentAt now) }}</span>
+							{{- else }}{{ $L.T "dashboard.never" }}{{ end -}}
+						</dd>
+					</div>
+					<div class="hstack justify-between" data-testid="health-overdue">
+						<dt>{{ $L.T "dashboard.overdue" }}</dt>
+						<dd><a href="{{ URI "/admin/automations/sequences" }}" class="unstyled{{ if gt $h.Overdue 0 }} text-danger{{ end }}">{{ FormatNumber $h.Overdue }}</a></dd>
+					</div>
+					<div class="hstack justify-between" data-testid="health-failed">
+						<dt>{{ $L.T "dashboard.failed24h" }}</dt>
+						<dd><a href="{{ URI "/admin/automations/sequences" }}" class="unstyled{{ if gt $h.Failed24h 0 }} text-danger{{ end }}">{{ FormatNumber $h.Failed24h }}</a></dd>
+					</div>
+					<div class="hstack justify-between" data-testid="health-retrying">
+						<dt>{{ $L.T "dashboard.retrying" }}</dt>
+						<dd><a href="{{ URI "/admin/automations/sequences" }}" class="unstyled{{ if gt $h.Retrying 0 }} text-warning{{ end }}">{{ FormatNumber $h.Retrying }}</a></dd>
+					</div>
+					<div class="hstack justify-between" data-testid="health-campaigns">
+						<dt>{{ $L.T "dashboard.campaignsNow" }}</dt>
+						<dd>
+							<a href="{{ URI "/admin/campaigns" }}?status=running" class="unstyled">{{ $L.Ts "dashboard.runningNum" "num" (FormatNumber $h.Running) }}</a> ·
+							<a href="{{ URI "/admin/campaigns" }}?status=paused" class="unstyled{{ if gt $h.Paused 0 }} text-warning{{ end }}">{{ $L.Ts "dashboard.pausedNum" "num" (FormatNumber $h.Paused) }}</a>
+						</dd>
+					</div>
+					<div class="hstack justify-between" data-testid="health-server">
+						<dt>{{ $L.T "dashboard.server" }}</dt>
+						<dd><a href="#server" class="unstyled{{ if eq $f.Server "warn" }} text-warning{{ else if eq $f.Server "bad" }} text-danger{{ end }}" data-open-server>{{ $L.T (printf "dashboard.server.%s" $f.Server) }}</a></dd>
+					</div>
+					{{- with .Fork.Alerts }}
+					<div class="hstack justify-between" data-testid="health-alerts">
+						<dt>{{ $L.T "dashboard.openAlerts" }}</dt>
+						<dd class="text-danger">{{ len . }}</dd>
+					</div>
+					{{- end }}
+				</dl>
+			</article>
+		</div>
+	</section>
+
+	<section class="row">
+		<div class="col-12">
+			<article class="card float" data-testid="dash-sequences">
+				<h5 class="title"><a href="{{ URI "/admin/automations/sequences" }}" class="unstyled">{{ Icon "activity" }} {{ $L.T "sequences.sequences" }}</a></h5>
+				<div class="table-wrapper">
+					<table>
+						<thead>
+							<tr>
+								<th>{{ $L.T "globals.fields.name" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.seq.active" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.seq.entered" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.sent" }}</th>
+								<th class="align-right" title="{{ $L.T "dashboard.opensHint" }}">{{ $L.T "dashboard.openRate" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.seq.converted" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.lastSent" }}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{{- range $f.Sequences }}
+								<tr data-testid="dash-sequence">
+									<td>
+										<a href="{{ URI "/admin/automations/sequences" }}/{{ .ID }}/report">{{ .Name }}</a>
+										{{- if $f.AllBrands }} <small class="text-light">{{ .BrandName }}</small>{{ end }}
+										{{- if ne .Status "active" }} <span class="badge enum seq-status-{{ .Status }}">{{ $L.T (printf "sequences.status.%s" .Status) }}</span>{{ end }}
+									</td>
+									<td class="align-right">{{ FormatNumber .Active }}</td>
+									<td class="align-right">{{ FormatNumber .Entered }}</td>
+									<td class="align-right">{{ FormatNumber .Sent }}</td>
+									<td class="align-right">{{ if .Sent }}{{ printf "%.1f%%" .OpenRate }}{{ else }}—{{ end }}</td>
+									<td class="align-right">{{ FormatNumber .Converted }}</td>
+									<td class="align-right text-light">{{ if .LastSent.Valid }}{{ NiceDate .LastSent true }}{{ else }}—{{ end }}</td>
+								</tr>
+							{{- else }}
+								{{ template "empty-state" 7 }}
+							{{- end }}
+						</tbody>
+					</table>
+				</div>
+			</article>
+		</div>
+	</section>
+
+	<section class="row">
+		<div class="col-12">
+			<article class="card float" data-testid="dash-broadcasts">
+				<h5 class="title"><a href="{{ URI "/admin/campaigns" }}" class="unstyled">{{ Icon "send" }} {{ $L.T "dashboard.broadcastsInRange" }}</a></h5>
+				<div class="table-wrapper">
+					<table>
+						<thead>
+							<tr>
+								<th>{{ $L.T "globals.fields.name" }}</th>
+								<th>{{ $L.T "globals.fields.status" }}</th>
+								<th class="align-right">{{ $L.T "globals.fields.startedAt" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.sent" }}</th>
+								<th class="align-right" title="{{ $L.T "dashboard.opensHint" }}">{{ $L.T "dashboard.openRate" }}</th>
+								<th class="align-right">{{ $L.T "dashboard.bounceRate" }}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{{- range $f.Broadcasts }}
+								<tr data-testid="dash-broadcast">
+									<td><a href="{{ URI "/admin/campaigns" }}/{{ .ID }}">{{ .Name }}</a></td>
+									<td>{{ Badge (list (Dot) ($L.T (printf "globals.terms.%s" .Status))) (printf "enum status-%s" .Status) }}</td>
+									<td class="align-right text-light">{{ NiceDate .StartedAt true }}</td>
+									<td class="align-right">{{ FormatNumber .Sent }}</td>
+									<td class="align-right">{{ if .Sent }}{{ printf "%.1f%%" .OpenRate }}{{ else }}—{{ end }}</td>
+									<td class="align-right">{{ if .Sent }}{{ printf "%.1f%%" .BounceRate }}{{ else }}—{{ end }}</td>
+								</tr>
+							{{- else }}
+								{{ template "empty-state" 6 }}
+							{{- end }}
+						</tbody>
+					</table>
+				</div>
+			</article>
+		</div>
+	</section>
+
+	<section class="dash-audience hstack gap-6 text-light" data-testid="dash-audience">
+		<span>{{ Icon "at-sign" }} <a href="{{ URI "/admin/subscribers" }}" class="unstyled"><strong>{{ FormatNumber $c.Subscribers.Total }}</strong> {{ $L.Tc "globals.terms.subscribers" $c.Subscribers.Total | lower }}</a></span>
+		<span><a href="{{ URI "/admin/subscribers" }}?status=blocklisted" class="unstyled"><strong>{{ FormatNumber $c.Subscribers.Blocklisted }}</strong> {{ $L.Tc "globals.terms.blocklisted" $c.Subscribers.Blocklisted | lower }}</a></span>
+		<span>{{ Icon "list" }} <a href="{{ URI "/admin/lists" }}" class="unstyled"><strong>{{ FormatNumber $c.Lists.Total }}</strong> {{ $L.Tc "globals.terms.lists" $c.Lists.Total | lower }}</a></span>
+		<span>{{ Icon "send" }} <a href="{{ URI "/admin/campaigns" }}" class="unstyled"><strong>{{ FormatNumber $c.Campaigns.Total }}</strong> {{ $L.Tc "globals.terms.campaigns" $c.Campaigns.Total | lower }}</a></span>
+		{{- with index $c.Campaigns.ByStatus "scheduled" }}
+		<span><a href="{{ URI "/admin/campaigns" }}?status=scheduled" class="unstyled"><strong>{{ FormatNumber . }}</strong> {{ $L.Tc "globals.terms.scheduled" . | lower }}</a></span>
+		{{- end }}
+	</section>
+
+	<details class="card dash-server" id="server" data-testid="dash-server"{{ if ne $f.Server "ok" }} open{{ end }}>
+		<summary class="hstack justify-between">
+			<span>{{ Icon "monitor" }} {{ $L.T "dashboard.server" }}</span>
+			<span class="text-light text-7">{{ $L.T "dashboard.uptime" }} {{ $s.Uptime }}{{ if $s.HasHostMem }} · {{ $L.T "dashboard.systemMemory" }} {{ $s.MemPct }}%{{ end }}{{ if $s.HasLoad }} · {{ $L.T "dashboard.cpuLoad" }} {{ $s.Load1 }}{{ end }}</span>
+		</summary>
+		<dl class="vstack gap-4">
+			<div class="hstack justify-between"><dt>{{ $L.T "dashboard.uptime" }}</dt><dd class="text-light">{{ $s.Uptime }}</dd></div>
+			<div class="hstack justify-between"><dt>{{ $L.T "dashboard.appMemory" }}</dt><dd class="text-light">{{ FormatNumber (int $s.AppMemMB) }} MB</dd></div>
+			{{- if $s.HasHostMem }}
+			<div class="vstack gap-1">
+				<dt class="hstack justify-between">{{ $L.T "dashboard.systemMemory" }}<span class="text-light">{{ FormatNumber (int $s.MemUsedMB) }} / {{ FormatNumber (int $s.MemTotalMB) }} MB</span></dt>
+				<dd><meter min="0" max="100" value="{{ $s.MemPct }}" optimum="30" low="70" high="90" title="{{ $s.MemPct }}%"></meter></dd>
+			</div>
+			{{- end }}
+			{{- if $s.HasLoad }}
+			<div class="vstack gap-1">
+				<dt class="hstack justify-between">{{ $L.T "dashboard.cpuLoad" }}<span class="text-light">{{ $s.Load1 }} / {{ $s.Load5 }} / {{ $s.Load15 }}</span></dt>
+				<dd><meter min="0" max="100" value="{{ $s.LoadPct }}" optimum="30" low="70" high="90" title="{{ $s.LoadPct }}%"></meter></dd>
+			</div>
+			{{- end }}
+			<div class="hstack justify-between"><dt>{{ $L.T "dashboard.cpuCores" }}</dt><dd class="text-light">{{ $s.NumCPU }}</dd></div>
+		</dl>
+	</details>
+</div>
+{{- end }}

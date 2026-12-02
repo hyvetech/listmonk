@@ -7,7 +7,7 @@ All features that are available on the listmonk dashboard are also available as 
 
 
 ## Auth
-HTTP API requests support BasicAuth and a Authorization `token` headers. API users and tokens with the required permissions can be created and managed on the admin UI (Admin -> Users).
+HTTP API requests support BasicAuth and `Authorization: token` headers. API users and tokens with the required permissions can be created and managed on the admin UI (Admin -> Users).
 
 ##### BasicAuth example
 ```shell
@@ -24,7 +24,7 @@ curl -H "Authorization: token api_user:token" http://localhost:9000/api/lists
 
 **List role**: Read / write permissions per-list can be defined as a *List role* (Admin -> User roles) and then attached to a user. 
 
-In a *User role*, `lists:get_all` or `lists:manage_all` permission supercede and override any list specific permissions for a user defined in a *List role*.
+In a *User role*, `lists:get_all` or `lists:manage_all` permission supersede and override any list specific permissions for a user defined in a *List role*.
 
 To manage lists and subscriber list subscriptions via API requests, ensure that the appropriate permissions are attached to the API user.
 
@@ -67,7 +67,7 @@ All timestamp fields are in the format `2019-01-01T09:00:00.000000+05:30`. The s
 | Code  |                                                                             |
 | ----- | ----------------------------------------------------------------------------|
 |  400  | Missing or bad request parameters or values                                 |
-|  403  | Session expired or invalidate. Must relogin                                 |
+|  403  | Session expired or invalid. Must relogin                                    |
 |  404  | Request resource was not found                                              |
 |  405  | Request method (GET, POST etc.) is not allowed on the requested endpoint    |
 |  410  | The requested resource is gone permanently                                  |

@@ -46,6 +46,30 @@ test.describe('Settings', () => {
   test.beforeEach(async ({ browser }) => { await resetDB(browser); });
   test.beforeEach(async ({ page }) => { await page.goto(SETTINGS); });
 
+  test('reveals invalid settings in another tab before saving', async ({ page }) => {
+    await tab(page, 'Media uploads').click();
+    await page.locator('#upload-provider').selectOption('filesystem');
+    const path = page.getByPlaceholder('/home/listmonk/uploads');
+    const uri = page.getByPlaceholder('/uploads', { exact: true });
+    await path.fill('');
+    await uri.fill('');
+    await tab(page, 'SMTP').click();
+
+    const saves = [];
+    page.on('request', (r) => {
+      if (new URL(r.url()).pathname === '/api/settings' && r.method() === 'PUT') saves.push(r);
+    });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(path).toBeVisible();
+    await expect(path).toBeFocused();
+    await path.fill('uploads');
+    await tab(page, 'SMTP').click();
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(uri).toBeVisible();
+    await expect(uri).toBeFocused();
+    expect(saves).toHaveLength(0);
+  });
+
   test('validates sender defaults and preserves configured and custom campaign senders', async ({ page }) => {
     const first = 'Default <default@example.com>';
     const second = 'News <news@example.com>';
@@ -96,6 +120,7 @@ test.describe('Settings', () => {
     })).ok()).toBeTruthy();
 
     await page.goto('/admin/campaigns/1');
+    await tab(page, 'Campaign').click();
     // Native datalist selections set the input value, just like typing it.
     for (const [address, ok] of [[second, true], [custom, false]]) {
       await input.fill(address);
@@ -328,7 +353,7 @@ test.describe('Settings', () => {
     await page.getByRole('group', { name: 'SES', exact: true }).getByRole('switch').check();
     await save(page);
     expect(await settings(page)).toMatchObject({
-      'bounce.enabled': true, 'bounce.webhooks_enabled': true, 'bounce.ses_enabled': true,
+      'bounce.enabled': true, 'bounce.webhooks_enabled': true, 'bounce.ses': { enabled: true, topic_arns: [] },
       'bounce.actions': { hard: { count: 3, action: 'unsubscribe' } },
       'bounce.mailboxes': [{ enabled: false }],
     });

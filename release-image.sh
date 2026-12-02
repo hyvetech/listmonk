@@ -10,7 +10,7 @@ set -euo pipefail
 #   ./release-image.sh 2 --no-latest  # pushes <version>-brands.2 only
 #
 # <version> is the upstream release this branch is built on (the nearest
-# tag, e.g. v7.0.0-beta.1 -> 7.0.0-beta.1-brands.1). The number counts this
+# tag, e.g. v7.0.0-beta.3 -> 7.0.0-beta.3-brands.1). The number counts this
 # fork's releases on that version. A tag that's already on Docker Hub is
 # never overwritten.
 #
@@ -56,7 +56,7 @@ if [ -z "$(git branch -r --contains HEAD)" ]; then
   echo "ABORT: HEAD isn't on any remote branch. Push it first."; exit 1
 fi
 
-VERSION=$(git describe --tags --abbrev=0)   # e.g. v7.0.0-beta.1
+VERSION=$(git describe --tags --abbrev=0)   # e.g. v7.0.0-beta.3
 COMMIT=$(git rev-parse --short HEAD)
 FULL_COMMIT=$(git rev-parse HEAD)
 TAG=${VERSION#v}-brands.$N

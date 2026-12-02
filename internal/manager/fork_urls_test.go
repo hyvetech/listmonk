@@ -5,9 +5,12 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/knadh/listmonk/internal/urlsign"
 	"github.com/knadh/listmonk/models"
 	null "gopkg.in/volatiletech/null.v6"
 )
@@ -35,16 +38,21 @@ func (f fakeResolver) TemplateFuncs(c *models.Campaign) template.FuncMap {
 }
 
 func newTestManager() *Manager {
+	return newSigningTestManager(urlsign.New([]byte(strings.Repeat("k", 32)), false, 0, ""))
+}
+
+func newSigningTestManager(signer *urlsign.Signer) *Manager {
 	return New(Config{
 		IndividualTracking: true,
 		RootURL:            "http://root.test",
 		UnsubURL:           "http://root.test/subscription/%s/%s",
+		ManageURL:          "http://root.test/subscription/%s/%s?manage=true",
 		OptinURL:           "http://root.test/subscription/optin/%s?%s",
 		MessageURL:         "http://root.test/campaign/%s/%s",
 		ViewTrackURL:       "http://root.test/campaign/%s/%s/px.png",
 		LinkTrackURL:       "http://root.test/link/%s/%s/%s",
 		ArchiveURL:         "http://root.test/archive",
-	}, linkStore{}, nil, log.New(io.Discard, "", 0))
+	}, linkStore{}, nil, signer, log.New(io.Discard, "", 0))
 }
 
 func render(t *testing.T, m *Manager, c *models.Campaign) (string, string) {
@@ -150,5 +158,41 @@ func TestCampaignURLsUnresolvedFails(t *testing.T) {
 	}
 	if _, err := m.NewCampaignMessage(c, models.Subscriber{UUID: "sub"}); err == nil {
 		t.Error("NewCampaignMessage: want an error for an unresolved brand")
+	}
+}
+
+// With signed links on, a brand's subscriber links are on its host and
+// signed without its root URL's path, so they verify on the path the
+// brand host's proxy passes on.
+func TestCampaignURLsSignedOnBrand(t *testing.T) {
+	signer := urlsign.New([]byte(strings.Repeat("k", 32)), true, time.Hour, "")
+	m := newSigningTestManager(signer)
+	m.SetResolver(fakeResolver{urls: CampaignURLs{
+		RootURL:    "https://beta.test/news",
+		UnsubURL:   "https://beta.test/news/subscription/%s/%s",
+		ManageURL:  "https://beta.test/news/subscription/%s/%s?manage=true",
+		OptinURL:   "https://beta.test/news/subscription/optin/%s?%s",
+		MessageURL: "https://beta.test/news/campaign/%s/%s",
+	}})
+
+	c := newCampaign(1)
+	c.ListUUIDs = []string{"list-1"}
+	c.Body = `{{ UnsubscribeURL . }}|{{ ManageURL . }}|{{ OptinURL . }}|{{ MessageURL . }}|{{ BrandFooter }}`
+	body, _ := render(t, m, c)
+
+	links := strings.Split(body, "|")
+	for _, l := range links[:4] {
+		l = strings.ReplaceAll(l, "&amp;", "&")
+		u, err := url.Parse(l)
+		if err != nil {
+			t.Fatalf("%q: %v", l, err)
+		}
+		if u.Host != "beta.test" || !strings.HasPrefix(u.Path, "/news/") {
+			t.Errorf("link not on the brand root: %s", l)
+		}
+		u.Path = strings.TrimPrefix(u.Path, "/news")
+		if _, ok := signer.Verify(u); !ok {
+			t.Errorf("link doesn't verify without the brand path: %s", l)
+		}
 	}
 }

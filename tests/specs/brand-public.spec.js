@@ -1,9 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { resetDB, clearMail, getMail, psql } from '../helpers.js';
+import { resetDB, clearMail, getMail, psql, signedURL } from '../helpers.js';
 
 // Fork Phase 4: public pages on brand hosts. The default brand is served on
 // LISTMONK_URL's host (localhost); a second brand, Beta, on 127.0.0.1 with
 // the same port. LISTMONK_URL must not itself use 127.0.0.1.
+//
+// Subscriber links are signed (security.signed_links is on in a new
+// install): specs open them through signedURL, as the e-mails would.
 
 const BASE = new URL(process.env.LISTMONK_URL || 'http://localhost:9000');
 if (BASE.hostname === '127.0.0.1') throw new Error('brand-public.spec.js: LISTMONK_URL must not use 127.0.0.1 (the second brand\'s host)');
@@ -36,7 +39,7 @@ test.describe('Brand public pages', () => {
   let A; // The default brand's root URL (app.root_url at install).
 
   test.beforeAll(async ({ browser }) => {
-    await resetDB(browser);
+    await resetDB(browser, { publicAPI: true }); // fork: specs post to /api/public/subscription
   });
 
   async function setup(page) {
@@ -137,54 +140,69 @@ test.describe('Brand public pages', () => {
     const { sub } = await subscriptions(page, 'shared@example.com');
 
     // Asking for Beta's list on the default brand's host confirms nothing.
-    await page.goto(`${A}/subscription/optin/${sub.uuid}?l=${bList.uuid}&confirm=true`);
+    await page.goto(signedURL(`${A}/subscription/optin/${sub.uuid}?l=${bList.uuid}&confirm=true`));
     await expect(page.locator('body')).toContainText('No subscriptions');
 
-    expect((await page.request.post(`${A}/subscription/optin/${sub.uuid}`, { form: { confirm: 'true' } })).ok()).toBeTruthy();
+    // A link with both brands' lists confirms only the host brand's.
+    const both = signedURL(`${A}/subscription/optin/${sub.uuid}?l=${aList.uuid}&l=${bList.uuid}`);
+    expect((await page.request.post(both, { form: { confirm: 'true' } })).ok()).toBeTruthy();
     expect((await subscriptions(page, 'shared@example.com')).lists)
       .toEqual({ 'Beta news': 'unconfirmed', 'Opt-in list': 'confirmed' });
 
     // A subscriber who isn't in the brand is unknown there.
     const fresh = (await subscriptions(page, 'fresh@example.com')).sub;
-    expect((await page.request.get(`${B}/subscription/optin/${fresh.uuid}`)).status()).toBe(404);
+    expect((await page.request.get(signedURL(`${B}/subscription/optin/${fresh.uuid}`))).status()).toBe(404);
+  });
+
+  test('subscriber links need a valid signature on every host', async ({ page }) => {
+    const { sub } = await subscriptions(page, 'shared@example.com');
+    const url = `${B}/subscription/${bCamp.uuid}/${sub.uuid}`;
+    expect((await page.request.get(url)).status()).toBe(403);
+    expect((await page.request.get(`${signedURL(url)}x`)).status()).toBe(403);
+    expect((await page.request.get(signedURL(url))).status()).toBe(200);
+
+    // Export and wipe need the e-mailed management link, not just a signature.
+    expect((await page.request.post(signedURL(`${B}/subscription/export/${sub.uuid}`))).status()).toBe(403);
   });
 
   test('campaign, link, pixel and preference URLs 404 on another brand\'s host', async ({ page }) => {
     const { sub } = await subscriptions(page, 'shared@example.com');
     for (const path of [`/campaign/${bCamp.uuid}/${sub.uuid}`, `/campaign/${bCamp.uuid}/${sub.uuid}/px.png`,
       `/subscription/${bCamp.uuid}/${sub.uuid}`]) {
-      expect((await page.request.get(`${A}${path}`)).status(), path).toBe(404);
-      expect((await page.request.get(`${B}${path}`)).status(), path).toBe(200);
+      expect((await page.request.get(signedURL(`${A}${path}`))).status(), path).toBe(404);
+      expect((await page.request.get(signedURL(`${B}${path}`))).status(), path).toBe(200);
     }
 
     // The dummy campaign (opt-in e-mails) only opens the unsubscribe page.
-    expect((await page.request.get(`${B}/campaign/${DUMMY}/${sub.uuid}`)).status()).toBe(404);
+    expect((await page.request.get(signedURL(`${B}/campaign/${DUMMY}/${sub.uuid}`))).status()).toBe(404);
 
     // A subscriber who isn't in the brand gets no campaign page or pixel,
     // and the 404 page reads as for an unknown UUID.
     const fresh = (await subscriptions(page, 'fresh@example.com')).sub;
-    expect((await page.request.get(`${B}/campaign/${bCamp.uuid}/${fresh.uuid}`)).status()).toBe(404);
+    expect((await page.request.get(signedURL(`${B}/campaign/${bCamp.uuid}/${fresh.uuid}`))).status()).toBe(404);
     expect((await page.request.get(`${B}/campaign/${bCamp.uuid}/${fresh.uuid}/px.png`)).status()).toBe(404);
     const unknownUUID = '99999999-9999-9999-9999-999999999999';
-    const otherRes = await page.request.get(`${B}/subscription/optin/${fresh.uuid}`);
-    const unknownRes = await page.request.get(`${B}/subscription/optin/${unknownUUID}`);
+    const otherRes = await page.request.get(signedURL(`${B}/subscription/optin/${fresh.uuid}`));
+    const unknownRes = await page.request.get(signedURL(`${B}/subscription/optin/${unknownUUID}`));
     expect(otherRes.status()).toBe(404);
     expect(unknownRes.status()).toBe(404);
-    expect((await otherRes.text()).replaceAll(fresh.uuid, 'X')).toBe((await unknownRes.text()).replaceAll(unknownUUID, 'X'));
+    const scrub = (t, uuid) => t.replaceAll(uuid, 'X').replace(/sig=[\w-]+/g, 'sig=S');
+    expect(scrub(await otherRes.text(), fresh.uuid)).toBe(scrub(await unknownRes.text(), unknownUUID));
   });
 
   test('preferences and "unsubscribe from all" stay within the brand', async ({ page }) => {
     const { sub } = await subscriptions(page, 'shared@example.com');
     await subscribe(page, B, { email: 'shared@example.com', list_uuids: [bSingle.uuid] });
 
-    // Beta's preferences page shows only Beta's lists.
-    await page.goto(`${B}/subscription/${bCamp.uuid}/${sub.uuid}?manage=true`);
+    // Beta's preferences page (the e-mailed link) shows only Beta's lists.
+    const manage = signedURL(`${B}/subscription/${bCamp.uuid}/${sub.uuid}?manage=true`, { auth: true });
+    await page.goto(manage);
     await expect(page.locator('ul.lists input')).toHaveCount(2);
     await expect(page.locator('body')).not.toContainText('Opt-in list');
 
     // "Unsubscribe from all" on Beta: every Beta list, nothing else, and
     // never the global blocklist.
-    await page.goto(`${B}/subscription/${bCamp.uuid}/${sub.uuid}`);
+    await page.goto(manage);
     await page.locator('#privacy-blocklist').check();
     await page.locator('#btn-unsub').click();
 
@@ -198,9 +216,52 @@ test.describe('Brand public pages', () => {
     await subscribe(page, A, { email: 'dummy@example.com', list_uuids: [aList.uuid] });
     const { sub } = await subscriptions(page, 'dummy@example.com');
 
-    expect((await page.request.post(`${B}/subscription/${DUMMY}/${sub.uuid}`)).ok()).toBeTruthy();
+    expect((await page.request.post(signedURL(`${B}/subscription/${DUMMY}/${sub.uuid}`))).ok()).toBeTruthy();
     expect((await subscriptions(page, 'dummy@example.com')).lists)
       .toEqual({ 'Beta news': 'unsubscribed', 'Opt-in list': 'unconfirmed' });
+
+    // The opt-in e-mail's link names its lists: another brand's are ignored.
+    await subscribe(page, B, { email: 'dummy@example.com', list_uuids: [bSingle.uuid] });
+    const link = signedURL(`${B}/subscription/${DUMMY}/${sub.uuid}?l=${bSingle.uuid}&l=${aList.uuid}`);
+    expect((await page.request.post(link)).ok()).toBeTruthy();
+    expect((await subscriptions(page, 'dummy@example.com')).lists)
+      .toEqual({ 'Beta news': 'unsubscribed', 'Beta deals': 'unsubscribed', 'Opt-in list': 'unconfirmed' });
+  });
+
+  test('the e-mailed links are on the brand host, and the management link comes from the brand', async ({ page }) => {
+    await clearMail();
+    await subscribe(page, B, { email: 'links@example.com', list_uuids: [bList.uuid] });
+    const mailTo = async (email, from) => {
+      let mail;
+      await expect.poll(async () => {
+        mail = (await getMail()).find((m) => m.Content.Headers.To[0].includes(email) && m.Content.Headers.From[0].includes(from));
+        return !!mail;
+      }, { timeout: 10000 }).toBe(true);
+      return mail;
+    };
+    const link = (mail, text) => page.evaluate(({ html, text }) => [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('a')]
+      .find((a) => a.textContent.trim() === text).href, { html: decode(mail), text });
+
+    // The opt-in e-mail's unsubscribe link: Beta's host, signed.
+    const optin = await mailTo('links@example.com', 'hi@beta.test');
+    const unsub = await link(optin, 'Unsubscribe');
+    expect(unsub.startsWith(`${B}/subscription/${DUMMY}/`)).toBeTruthy();
+    expect(unsub).toContain('sig=');
+
+    // Asking for the management link e-mails it from Beta, on Beta's host.
+    await page.goto(unsub);
+    await page.getByRole('link', { name: 'Manage preferences', exact: true }).click();
+    await clearMail();
+    await page.locator('.manage-req-form button').click();
+    const manageMail = await mailTo('links@example.com', 'hi@beta.test');
+    const manage = await link(manageMail, 'Manage preferences');
+    expect(manage.startsWith(`${B}/subscription/`)).toBeTruthy();
+    expect(manage).toContain('auth=1');
+
+    await page.goto(manage);
+    await expect(page.locator('.manage-form')).toBeVisible();
+    await expect(page.locator('ul.lists input')).toHaveCount(1);
+    await expect(page.locator('body')).not.toContainText('Opt-in list');
   });
 
   test('the archive shows only the brand\'s campaigns, on its own URLs', async ({ page }) => {
@@ -225,12 +286,12 @@ test.describe('Brand public pages', () => {
   test('wipe removes the subscriber from the brand only', async ({ page }) => {
     const { sub } = await subscriptions(page, 'shared@example.com');
 
-    expect((await page.request.post(`${A}/subscription/wipe/${sub.uuid}`)).ok()).toBeTruthy();
+    expect((await page.request.post(signedURL(`${A}/subscription/wipe/${sub.uuid}`, { auth: true }))).ok()).toBeTruthy();
     let s = await subscriptions(page, 'shared@example.com');
     expect(s.lists).toEqual({ 'Beta news': 'unsubscribed', 'Beta deals': 'unsubscribed' });
 
     // Last brand: the record goes.
-    expect((await page.request.post(`${B}/subscription/wipe/${sub.uuid}`)).ok()).toBeTruthy();
+    expect((await page.request.post(signedURL(`${B}/subscription/wipe/${sub.uuid}`, { auth: true }))).ok()).toBeTruthy();
     s = await subscriptions(page, 'shared@example.com');
     expect(s).toBeUndefined();
   });

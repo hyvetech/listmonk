@@ -76,6 +76,8 @@ WHERE ($1 = 0 OR id = $1)
     AND ($4 = '' OR TO_TSVECTOR(CONCAT(name, ' ', subject)) @@ PLAINTO_TSQUERY($4) OR CONCAT(c.name, ' ', c.subject) ILIKE ('%' || $4 || '%'))
     -- fork: no type hides sequence step campaigns; 'all' shows every type.
     AND (CASE WHEN $5 = '' THEN c.type != 'sequence' WHEN $5 = 'all' THEN TRUE ELSE c.type::TEXT = $5 END)
+    -- (fork) Campaigns tagged 'hidden' only show for type 'all' or when filtering by that tag.
+    AND ($5 = 'all' OR 'hidden' = ANY($3::VARCHAR(100)[]) OR NOT ('hidden' = ANY(COALESCE(c.tags, '{}'))))
     -- Get all campaigns or filter by list IDs.
     AND (
         $6 OR EXISTS (
@@ -86,6 +88,8 @@ ORDER BY %order% OFFSET $8 LIMIT (CASE WHEN $9 < 1 THEN NULL ELSE $9 END);
 
 -- name: get-campaign
 SELECT campaigns.*,
+    ARRAY(SELECT lists.uuid FROM campaign_lists JOIN lists ON lists.id = campaign_lists.list_id
+          WHERE campaign_lists.campaign_id = campaigns.id ORDER BY lists.id) AS list_uuids,
     COALESCE(templates.body, (SELECT body FROM templates WHERE is_default = true LIMIT 1), '') AS template_body
     FROM campaigns
     LEFT JOIN templates ON (
@@ -100,6 +104,8 @@ SELECT campaigns.*,
 
 -- name: get-archived-campaigns
 SELECT COUNT(*) OVER () AS total, campaigns.*,
+    ARRAY(SELECT lists.uuid FROM campaign_lists JOIN lists ON lists.id = campaign_lists.list_id
+          WHERE campaign_lists.campaign_id = campaigns.id ORDER BY lists.id) AS list_uuids,
     COALESCE(templates.body, (SELECT body FROM templates WHERE is_default = true LIMIT 1), '') AS template_body
     FROM campaigns
     LEFT JOIN templates ON (
@@ -107,6 +113,11 @@ SELECT COUNT(*) OVER () AS total, campaigns.*,
         ELSE templates.id = campaigns.archive_template_id END
     )
     WHERE campaigns.archive=true AND campaigns.type='regular' AND campaigns.status=ANY('{running, paused, finished}')
+    AND ($4 = '' OR EXISTS (
+        SELECT 1 FROM campaign_lists
+        JOIN lists ON lists.id = campaign_lists.list_id
+        WHERE campaign_lists.campaign_id = campaigns.id AND lists.uuid = NULLIF($4, '')::UUID AND lists.type = 'public'
+    ))
     ORDER by campaigns.started_at DESC NULLS LAST, campaigns.id DESC OFFSET $1 LIMIT $2;
 
 -- name: get-campaign-stats
@@ -153,6 +164,8 @@ ORDER BY ARRAY_POSITION($1, id);
 
 -- name: get-campaign-for-preview
 SELECT campaigns.*, COALESCE(templates.body, '') AS template_body,
+ARRAY(SELECT lists.uuid FROM campaign_lists JOIN lists ON lists.id = campaign_lists.list_id
+      WHERE campaign_lists.campaign_id = campaigns.id ORDER BY lists.id) AS list_uuids,
 (
 	SELECT COALESCE(ARRAY_TO_JSON(ARRAY_AGG(l)), '[]') FROM (
 		SELECT COALESCE(campaign_lists.list_id, 0) AS id,
@@ -165,13 +178,21 @@ LEFT JOIN templates ON (templates.id = (CASE WHEN $2=0 THEN campaigns.template_i
 WHERE campaigns.id = $1;
 
 -- name: get-campaign-status
-SELECT id, status, to_send, sent, started_at, updated_at FROM campaigns WHERE status=$1;
+SELECT id, status, to_send, sent, started_at, updated_at FROM campaigns
+WHERE status=$1
+    AND (
+        $2 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = campaigns.id AND list_id = ANY($3::INT[])
+        )
+    );
 
 -- name: campaign-has-lists
--- Returns TRUE if the campaign $1 has any of the lists given in $2.
+-- Checks for a permitted list; $3 requires all remaining lists to be permitted.
 SELECT EXISTS (
     SELECT TRUE FROM campaign_lists WHERE campaign_id = $1 AND list_id = ANY($2::INT[])
-);
+) AND (NOT $3 OR NOT EXISTS (
+    SELECT 1 FROM campaign_lists WHERE campaign_id = $1 AND NOT (list_id = ANY($2::INT[]))
+));
 
 -- name: next-campaigns
 -- Retrieves campaigns that are running (or scheduled and the time's up) and need
@@ -180,12 +201,22 @@ SELECT EXISTS (
 -- Also saves sent counts and resume checkpoints for active campaigns.
 -- In addition, it finds the max_subscriber_id, the upper limit across all lists of
 -- a campaign. This is used to fetch and slice subscribers for the campaign in next-campaign-subscribers.
-WITH camps AS (
+WITH invalid AS (
+    -- Scheduled campaigns with no valid lists, force-switch to draft.
+    UPDATE campaigns SET status = 'draft', updated_at = NOW()
+    WHERE status = 'scheduled' AND NOT(id = ANY($1::INT[]))
+        AND NOT EXISTS (SELECT 1 FROM campaign_lists WHERE campaign_id = campaigns.id AND list_id IS NOT NULL)
+    RETURNING id
+),
+camps AS (
     -- Get all running campaigns and their template bodies (if the template's deleted, the default template body instead)
     SELECT campaigns.*, COALESCE(templates.body, (SELECT body FROM templates WHERE is_default = true LIMIT 1), '') AS template_body
     FROM campaigns
     LEFT JOIN templates ON (templates.id = campaigns.template_id)
-    WHERE (status='running' OR (status='scheduled' AND NOW() >= campaigns.send_at))
+    WHERE (status='running' OR (
+        status='scheduled' AND NOW() >= campaigns.send_at
+        AND NOT EXISTS (SELECT 1 FROM invalid WHERE invalid.id = campaigns.id)
+    ))
     AND NOT(campaigns.id = ANY($1::INT[]))
     -- fork: sequence steps are sent by the automation worker.
     AND campaigns.type != 'sequence'
@@ -233,7 +264,10 @@ u AS (
     FROM (SELECT * FROM counts) co
     WHERE ca.id = co.campaign_id
 )
-SELECT camps.*, campMedia.media_id FROM camps LEFT JOIN campMedia ON (campMedia.campaign_id = camps.id);
+SELECT camps.*, campMedia.media_id,
+    ARRAY(SELECT lists.uuid FROM campaign_lists JOIN lists ON lists.id = campaign_lists.list_id
+          WHERE campaign_lists.campaign_id = camps.id ORDER BY lists.id) AS list_uuids
+FROM camps LEFT JOIN campMedia ON (campMedia.campaign_id = camps.id);
 
 -- name: get-campaign-analytics-unique-counts
 WITH uniqIDs AS (
@@ -402,7 +436,7 @@ WITH camp AS (
 ),
 clists AS (
     -- Reset list relationships
-    DELETE FROM campaign_lists WHERE campaign_id = $1 AND NOT(list_id = ANY($14))
+    DELETE FROM campaign_lists WHERE campaign_id = $1 AND (list_id IS NULL OR NOT(list_id = ANY($14)))
 ),
 med AS (
     DELETE FROM campaign_media WHERE campaign_id = $1
@@ -434,7 +468,11 @@ UPDATE campaigns SET
         END
     ),
     updated_at=NOW()
-WHERE id = $1;
+WHERE id = $1 AND (
+    $2 NOT IN ('running', 'scheduled') OR EXISTS (
+        SELECT 1 FROM campaign_lists WHERE campaign_id = campaigns.id AND list_id IS NOT NULL
+    )
+);
 
 -- name: update-campaign-archive
 UPDATE campaigns SET
@@ -456,16 +494,20 @@ WHERE (
         ELSE ($2 = '' OR TO_TSVECTOR(CONCAT(name, ' ', subject)) @@ PLAINTO_TSQUERY($2) OR CONCAT(c.name, ' ', c.subject) ILIKE ('%' || $2 || '%'))
             AND (COALESCE(CARDINALITY($5::campaign_status[]), 0) = 0 OR status = ANY($5))
             AND (COALESCE(CARDINALITY($6::VARCHAR(100)[]), 0) = 0 OR $6 <@ tags)
-            AND ($7 = '' OR type = $7::campaign_type)
+            AND ($7 = '' OR $7 = 'all' OR type::TEXT = $7)
+            -- (fork) As in query-campaigns, "all matching" skips hidden campaigns unless filtered by that tag or type 'all'.
+            AND ($7 = 'all' OR 'hidden' = ANY(COALESCE($6::VARCHAR(100)[], '{}')) OR NOT ('hidden' = ANY(COALESCE(tags, '{}'))))
     END
 )
 -- fork: sequence step campaigns are deleted with their steps, never here.
 AND c.type != 'sequence'
 -- Get all campaigns or filter by permitted list IDs.
 AND (
-    $3 OR EXISTS (
+    $3 OR (EXISTS (
         SELECT 1 FROM campaign_lists WHERE campaign_id = c.id AND list_id = ANY($4::INT[])
-    )
+    ) AND NOT EXISTS (
+        SELECT 1 FROM campaign_lists WHERE campaign_id = c.id AND NOT (list_id = ANY($4::INT[]))
+    ))
 );
 
 -- name: register-campaign-view
@@ -483,3 +525,39 @@ WHERE id = ANY($1::INT[]) AND ($2 OR EXISTS (
     SELECT 1 FROM campaign_lists WHERE campaign_id = c.id AND list_id = ANY($3::INT[])
 ))
 ORDER BY ARRAY_POSITION($1::INT[], id);
+
+
+-- name: get-campaign-activity
+WITH events AS (
+    SELECT subscriber_id, 'views' AS type, created_at FROM campaign_views
+        WHERE campaign_id = ANY($1::INT[]) AND created_at BETWEEN $2 AND $3 AND subscriber_id IS NOT NULL
+    UNION ALL
+    SELECT subscriber_id, 'clicks', created_at FROM link_clicks
+        WHERE campaign_id = ANY($1::INT[]) AND created_at BETWEEN $2 AND $3 AND subscriber_id IS NOT NULL
+)
+SELECT s.id, s.email, s.name,
+    COUNT(*) FILTER (WHERE e.type = 'views') AS views,
+    COUNT(*) FILTER (WHERE e.type = 'clicks') AS clicks,
+    MAX(e.created_at) AS last_activity, COUNT(*) OVER() AS total
+FROM events e JOIN subscribers s ON s.id = e.subscriber_id
+    WHERE ($4 OR EXISTS (
+        SELECT 1 FROM subscriber_lists WHERE subscriber_id = s.id AND list_id = ANY($5::INT[])
+    ))
+    GROUP BY s.id ORDER BY clicks DESC, views DESC, last_activity DESC, s.id
+    OFFSET $6 LIMIT $7;
+
+-- name: get-campaign-activity-events
+WITH events AS (
+    SELECT id, campaign_id, 'views' AS type, '' AS url, created_at
+        FROM campaign_views
+        WHERE campaign_id = ANY($1::INT[]) AND created_at BETWEEN $2 AND $3 AND subscriber_id = $4
+    UNION ALL
+    SELECT lc.id, lc.campaign_id, 'clicks', l.url, lc.created_at
+        FROM link_clicks lc JOIN links l ON l.id = lc.link_id
+        WHERE lc.campaign_id = ANY($1::INT[]) AND lc.created_at BETWEEN $2 AND $3 AND lc.subscriber_id = $4
+)
+SELECT c.id AS campaign_id, c.name AS campaign, c.subject AS campaign_subject,
+    e.type, e.url, e.created_at, COUNT(*) OVER() AS total
+    FROM events e JOIN campaigns c ON c.id = e.campaign_id
+    ORDER BY e.created_at DESC, e.type, e.id DESC
+    OFFSET $5 LIMIT $6;

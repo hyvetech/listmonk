@@ -42,9 +42,14 @@
 </head>
 <body x-data="adminApp"{{ if .Data.Can "settings:get" }} data-error-events{{ end }}>
 	<div id="app" data-sidebar-layout>
+		{{- /* fork: restore the collapsed sidebar before it's drawn (assets/js/fork-sidebar.js) */}}
+		<script>if (localStorage.getItem('lm_sidebar') === 'collapsed') document.getElementById('app').setAttribute('data-sidebar-collapsed', '');</script>
 		<aside data-sidebar>
 			<header class="sidebar-branding">
-				<a href="{{ URI "/admin" }}">{{ template "admin-logo" }}</a>{{/* fork: inline logo */}}
+				<a href="{{ URI "/admin" }}">{{ template "admin-logo" }}<svg class="logo-mark" viewBox="0 0 8.038 8.038" aria-hidden="true"><circle cx="4.019" cy="4.019" r="3.149" fill="none" stroke="#0055d4" stroke-width="1.74"/></svg></a>{{/* fork: inline logo; the mark shows when the sidebar is collapsed */}}
+				<button type="button" class="ghost small sidebar-collapse" data-sidebar-collapse data-testid="sidebar-collapse"
+					data-label-collapse="{{ .L.T "sidebar.collapse" }}" data-label-expand="{{ .L.T "sidebar.expand" }}"
+					aria-label="{{ .L.T "sidebar.collapse" }}" title="{{ .L.T "sidebar.collapse" }}">{{ Icon "chevron-left" }}</button>{{/* fork */}}
 			</header>
 			{{ template "admin-sidebar" . }}
 

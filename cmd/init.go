@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"crypto/md5"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,7 @@ import (
 	"github.com/knadh/listmonk/internal/messenger/postback"
 	"github.com/knadh/listmonk/internal/notifs"
 	"github.com/knadh/listmonk/internal/subimporter"
+	"github.com/knadh/listmonk/internal/urlsign"
 	"github.com/knadh/listmonk/models"
 	"github.com/knadh/stuffbin"
 	"github.com/labstack/echo/v5"
@@ -76,11 +78,14 @@ type UrlConfig struct {
 	FaviconURL   string `koanf:"favicon_url"`
 	LoginURL     string `koanf:"login_url"`
 	UnsubURL     string
+	ManageURL    string
 	LinkTrackURL string
 	ViewTrackURL string
 	OptinURL     string
 	MessageURL   string
 	ArchiveURL   string
+
+	Signer *urlsign.Signer
 }
 
 // Config contains static, constant config values required by arbitrary handlers and functions.
@@ -90,6 +95,7 @@ type Config struct {
 	FromEmails                    []string `koanf:"from_email"`
 	NotifyEmails                  []string `koanf:"notify_emails"`
 	EnablePublicSubPage           bool     `koanf:"enable_public_subscription_page"`
+	EnablePublicSubAPI            bool     `koanf:"enable_public_subscription_api"`
 	EnablePublicArchive           bool     `koanf:"enable_public_archive"`
 	EnablePublicArchiveRSSContent bool     `koanf:"enable_public_archive_rss_content"`
 	ShowOptinPage                 bool     `koanf:"show_optin_page"`
@@ -117,6 +123,7 @@ type Config struct {
 			ClientID          string                   `koanf:"client_id"`
 			ClientSecret      string                   `koanf:"client_secret"`
 			AutoCreateUsers   bool                     `koanf:"auto_create_users"`
+			AutoSyncRoles     bool                     `koanf:"auto_sync_roles"`
 			DefaultUserRoleID int                      `koanf:"default_user_role_id"`
 			DefaultListRoleID int                      `koanf:"default_list_role_id"`
 			Roles             []models.OIDCRoleMapping `koanf:"roles"`
@@ -135,6 +142,11 @@ type Config struct {
 		} `koanf:"captcha"`
 
 		TrustedURLs []string `koanf:"trusted_urls"`
+
+		SignedLinks struct {
+			Enabled bool   `koanf:"enabled"`
+			TTL     string `koanf:"ttl"`
+		} `koanf:"signed_links"`
 	} `koanf:"security"`
 
 	Appearance struct {
@@ -150,8 +162,9 @@ type Config struct {
 	CustomAssetVersion string
 
 	MediaUpload struct {
-		Provider   string
-		Extensions []string
+		MaxFileSize int64 // KB
+		Provider    string
+		Extensions  []string
 	}
 
 	BounceWebhooksEnabled     bool
@@ -504,12 +517,16 @@ func initUrlConfig(ko *koanf.Koanf) *UrlConfig {
 
 	// rootPath is the path component of the root URL set in config.
 	// It's used as the base path for all admin/static asset URLs.
-	var rootPath string
+	var rootPath, basePath string
 	if u, err := url.Parse(admin); err == nil { // fork: the admin URL's path
 		rootPath = "/" + strings.TrimSuffix(u.Path, "/")
 	}
+	if u, err := url.Parse(root); err == nil { // links are signed without the root URL's path
+		basePath = strings.TrimSuffix(u.Path, "/")
+	}
 
 	return &UrlConfig{
+		Signer:     initURLSigner(ko, basePath),
 		RootURL:    root,
 		AdminURL:   admin, // fork
 		RootPath:   rootPath,
@@ -520,6 +537,9 @@ func initUrlConfig(ko *koanf.Koanf) *UrlConfig {
 		// Static URLS.
 		// url.com/subscription/{campaign_uuid}/{subscriber_uuid}
 		UnsubURL: fmt.Sprintf("%s/subscription/%%s/%%s", root),
+
+		// url.com/subscription/{campaign_uuid}/{subscriber_uuid}?manage=true
+		ManageURL: fmt.Sprintf("%s/subscription/%%s/%%s?manage=true", root),
 
 		// url.com/subscription/optin/{subscriber_uuid}
 		OptinURL: fmt.Sprintf("%s/subscription/optin/%%s?%%s", root),
@@ -536,6 +556,22 @@ func initUrlConfig(ko *koanf.Koanf) *UrlConfig {
 		// url.com/campaign/{campaign_uuid}/{subscriber_uuid}/px.png
 		ViewTrackURL: fmt.Sprintf("%s/campaign/%%s/%%s/px.png", root),
 	}
+}
+
+// initURLSigner inits the URL signer with the secret key from config.
+func initURLSigner(ko *koanf.Koanf, basePath string) *urlsign.Signer {
+	secret, err := hex.DecodeString(ko.String("internal.secret_key"))
+	if err != nil || len(secret) < 32 {
+		lo.Fatal("invalid `internal.secret_key`")
+	}
+
+	ttl := ko.Duration("security.signed_links.ttl")
+	if ttl < time.Second && ko.String("security.signed_links.ttl") != "0" {
+		lo.Printf("invalid `security.signed_links.ttl`. Using default '120 days': %v", ko.Get("security.signed_links.ttl"))
+		ttl = 120 * 24 * time.Hour
+	}
+
+	return urlsign.New(secret, ko.Bool("security.signed_links.enabled"), ttl, basePath)
 }
 
 // initConstConfig initializes the app's global constants from the given koanf instance.
@@ -559,15 +595,16 @@ func initConstConfig(ko *koanf.Koanf) *Config {
 	c.FromEmail = getDefaultFromEmail(ko)
 	c.Lang = ko.String("app.lang")
 	c.Privacy.Exportable = koanfmaps.StringSliceToLookupMap(ko.Strings("privacy.exportable"))
+	c.MediaUpload.MaxFileSize = ko.Int64("upload.max_file_size")
 	c.MediaUpload.Provider = ko.String("upload.provider")
 	c.MediaUpload.Extensions = ko.Strings("upload.extensions")
 	c.Privacy.DomainBlocklist = ko.Strings("privacy.domain_blocklist")
 	c.Privacy.DomainAllowlist = ko.Strings("privacy.domain_allowlist")
 
 	c.BounceWebhooksEnabled = ko.Bool("bounce.webhooks_enabled")
-	c.BounceSESEnabled = ko.Bool("bounce.ses_enabled")
+	c.BounceSESEnabled = ko.Bool("bounce.ses.enabled")
 	c.BounceAzureEnabled = ko.Bool("bounce.azure.enabled")
-	c.BounceSendgridEnabled = ko.Bool("bounce.sendgrid_enabled")
+	c.BounceSendgridEnabled = ko.Bool("bounce.sendgrid.enabled")
 	c.BouncePostmarkEnabled = ko.Bool("bounce.postmark.enabled")
 	c.BounceForwardemailEnabled = ko.Bool("bounce.forwardemail.enabled")
 	c.BounceLettermintEnabled = ko.Bool("bounce.lettermint.enabled")
@@ -675,6 +712,7 @@ func initCampaignManager(msgrs []manager.Messenger, q *models.Queries, u *UrlCon
 		IndividualTracking:    ko.Bool("privacy.individual_tracking"),
 		DisableTracking:       ko.Bool("privacy.disable_tracking"),
 		UnsubURL:              u.UnsubURL,
+		ManageURL:             u.ManageURL,
 		OptinURL:              u.OptinURL,
 		LinkTrackURL:          u.LinkTrackURL,
 		ViewTrackURL:          u.ViewTrackURL,
@@ -687,7 +725,7 @@ func initCampaignManager(msgrs []manager.Messenger, q *models.Queries, u *UrlCon
 		SlidingWindowRate:     ko.Int("app.message_sliding_window_rate"),
 		ScanInterval:          time.Second * 5,
 		ScanCampaigns:         !ko.Bool("passive"),
-	}, newManagerStore(q, co, md), i, lo)
+	}, newManagerStore(q, co, md), i, u.Signer, lo)
 
 	// Attach all messengers to the campaign manager.
 	for _, m := range msgrs {
@@ -904,13 +942,24 @@ func initNotifs(fs stuffbin.FileSystem, i *i18n.I18n, em *email.Emailer, u *UrlC
 // for incoming bounce events.
 func initBounceManager(cb func(models.Bounce) error, stmt *sqlx.Stmt, lo *log.Logger, ko *koanf.Koanf) *bounce.Manager {
 	opt := bounce.Opt{
-		WebhooksEnabled:         ko.Bool("bounce.webhooks_enabled"),
-		SESEnabled:              ko.Bool("bounce.ses_enabled"),
+		WebhooksEnabled: ko.Bool("bounce.webhooks_enabled"),
+		SES: struct {
+			Enabled   bool
+			TopicARNs []string
+		}{
+			ko.Bool("bounce.ses.enabled"),
+			ko.Strings("bounce.ses.topic_arns"),
+		},
 		AzureEnabled:            ko.Bool("bounce.azure.enabled"),
 		AzureSharedSecret:       ko.String("bounce.azure.shared_secret"),
 		AzureSharedSecretHeader: ko.String("bounce.azure.shared_secret_header"),
-		SendgridEnabled:         ko.Bool("bounce.sendgrid_enabled"),
-		SendgridKey:             ko.String("bounce.sendgrid_key"),
+		Sendgrid: struct {
+			Enabled bool
+			Key     string
+		}{
+			ko.Bool("bounce.sendgrid.enabled"),
+			ko.String("bounce.sendgrid.key"),
+		},
 		Postmark: struct {
 			Enabled  bool
 			Username string
@@ -1077,11 +1126,38 @@ func initHTTPServer(cfg *Config, urlCfg *UrlConfig, i *i18n.I18n, fs stuffbin.Fi
 		uploadFsURI    = ko.String("upload.filesystem.upload_uri")
 		publicURL      = ko.String("upload.s3.public_url")
 	)
+
+	// Sandbox uploaded media.
+	uploadSecurityHdrs := func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			// All uploaded media is sandboxed.
+			c.Response().Header().Set("Content-Security-Policy", "sandbox")
+			c.Response().Header().Set("X-Content-Type-Options", "nosniff")
+
+			resp, err := echo.UnwrapResponse(c.Response())
+			if err != nil {
+				return err
+			}
+
+			resp.Before(func() {
+				h := c.Response().Header()
+				// Render images and PDFs inline; force a download for all other types.
+				typ, _, _ := mime.ParseMediaType(h.Get("Content-Type"))
+				if strings.HasPrefix(typ, "image/") || typ == "application/pdf" {
+					h.Set("Content-Disposition", "inline")
+				} else {
+					h.Set("Content-Disposition", "attachment")
+				}
+			})
+			return next(c)
+		}
+	}
+
 	switch {
 	case uploadProvider == media.ProviderFilesystem && uploadFsURI != "":
-		srv.Static(uploadFsURI, ko.String("upload.filesystem.upload_path"))
+		srv.Static(uploadFsURI, ko.String("upload.filesystem.upload_path"), uploadSecurityHdrs)
 	case uploadProvider == media.ProviderS3 && strings.HasPrefix(publicURL, "/"):
-		srv.GET(path.Join(publicURL, "/:filepath"), app.ServeS3Media)
+		srv.GET(path.Join(publicURL, "/:filepath"), app.ServeS3Media, uploadSecurityHdrs)
 	}
 
 	// Register all HTTP handlers.
@@ -1347,19 +1423,22 @@ func initTplFuncs(i *i18n.I18n, u *UrlConfig) template.FuncMap {
 			return p.Sprintf("%d", n)
 		},
 		"NiceDate": func(t any, withTime ...bool) string {
-			layout := "Mon, 02 Jan 2006"
+			layout := i.T("_.date_short")
 			if len(withTime) > 0 && withTime[0] {
 				layout += ", 15:04"
 			}
 
-			return niceDate(t, layout)
+			return niceDate(t, layout, i.FormatDate)
+		},
+		"LongDate": func(t any) string {
+			return niceDate(t, i.T("_.date_long"), i.FormatDate)
 		},
 		"CompactDate": func(v any, withTime ...bool) string {
 			t, ok := toTime(v)
 			if !ok {
 				return ""
 			}
-			return compactDate(t, time.Now(), len(withTime) > 0 && withTime[0], len(withTime) > 1 && withTime[1])
+			return compactDate(t, time.Now(), i.FormatDate, len(withTime) > 0 && withTime[0], len(withTime) > 1 && withTime[1])
 		},
 		"FormatTimestamps": func(from, to any) string {
 			f, fok := toTime(from)
@@ -1367,14 +1446,14 @@ func initTplFuncs(i *i18n.I18n, u *UrlConfig) template.FuncMap {
 			if !fok || !tok {
 				return ""
 			}
-			return formatTimestamps(f, t, time.Now())
+			return formatTimestamps(f, t, time.Now(), i.FormatDate)
 		},
 		"ExactDate": func(v any) string {
 			t, ok := toTime(v)
 			if !ok {
 				return ""
 			}
-			return t.In(time.Local).Format("Mon, 2 Jan 2006, 15:04:05 MST (UTC Z07:00)")
+			return i.FormatDate(t.In(time.Local), "Mon, 2 Jan 2006, 15:04:05 MST (UTC Z07:00)")
 		},
 		"Duration": func(from, to any) string {
 			f, ok := toTime(from)
@@ -1416,13 +1495,14 @@ func initAuth(co *core.Core, db *sql.DB, ko *koanf.Koanf) (bool, *auth.Auth) {
 		oidcCfg = auth.OIDCConfig{
 			Enabled:           true,
 			Logout:            ko.Bool("security.oidc.logout"),
+			VerifyEmail:       ko.Bool("security.oidc.verify_email"),
 			ProviderURL:       ko.String("security.oidc.provider_url"),
 			ClientID:          ko.String("security.oidc.client_id"),
 			ClientSecret:      ko.String("security.oidc.client_secret"),
 			AutoCreateUsers:   ko.Bool("security.oidc.auto_create_users"),
 			DefaultUserRoleID: ko.Int("security.oidc.default_user_role_id"),
 			DefaultListRoleID: ko.Int("security.oidc.default_list_role_id"),
-			RedirectURL:       fmt.Sprintf("%s/auth/oidc", forkAdminURL(ko)), // fork
+			RedirectURL:       forkOIDCRedirectURL(ko), // fork: defaults to the admin URL
 		}
 	}
 
@@ -1544,12 +1624,12 @@ func toTime(t any) (time.Time, bool) {
 }
 
 // niceDate formats the given date for template rendering.
-func niceDate(v any, layout string) string {
+func niceDate(v any, layout string, format func(time.Time, string) string) string {
 	t, ok := toTime(v)
 	if !ok {
 		return ""
 	}
-	return t.Format(layout)
+	return format(t, layout)
 }
 
 // badgeContent renders the content of a badge. Pre-rendered markup (eg: Icon())

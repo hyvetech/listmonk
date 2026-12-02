@@ -9,6 +9,7 @@ import (
 var defURLs = manager.CampaignURLs{
 	RootURL:      "http://localhost:9000",
 	UnsubURL:     "http://localhost:9000/subscription/%s/%s",
+	ManageURL:    "http://localhost:9000/subscription/%s/%s?manage=true",
 	OptinURL:     "http://localhost:9000/subscription/optin/%s?%s",
 	MessageURL:   "http://localhost:9000/campaign/%s/%s",
 	ViewTrackURL: "http://localhost:9000/campaign/%s/%s/px.png",
@@ -23,6 +24,7 @@ func TestBrandURLs(t *testing.T) {
 	want := manager.CampaignURLs{
 		RootURL:      "https://mail.beta.test",
 		UnsubURL:     "https://mail.beta.test/subscription/%s/%s",
+		ManageURL:    "https://mail.beta.test/subscription/%s/%s?manage=true",
 		OptinURL:     "https://mail.beta.test/subscription/optin/%s?%s",
 		MessageURL:   "https://mail.beta.test/campaign/%s/%s",
 		ViewTrackURL: "https://mail.beta.test/campaign/%s/%s/px.png",

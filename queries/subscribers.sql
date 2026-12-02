@@ -11,11 +11,10 @@ SELECT * FROM subscribers WHERE
 -- name: has-subscriber-list
 -- Used for checking access permission by list.
 SELECT s.id AS subscriber_id,
-    CASE
-        WHEN EXISTS (SELECT 1 FROM subscriber_lists sl WHERE sl.subscriber_id = s.id AND sl.list_id = ANY($2))
-        THEN TRUE
-        ELSE FALSE
-    END AS has
+    EXISTS (SELECT 1 FROM subscriber_lists sl WHERE sl.subscriber_id = s.id AND sl.list_id = ANY($2))
+    AND (NOT $3 OR NOT EXISTS (
+        SELECT 1 FROM subscriber_lists sl WHERE sl.subscriber_id = s.id AND NOT (sl.list_id = ANY($2))
+    )) AS has
 FROM subscribers s WHERE s.id = ANY($1);
 
 -- name: get-subscribers-by-emails
@@ -115,6 +114,7 @@ SELECT id from sub;
 -- name: upsert-subscriber
 -- Upserts a subscriber where existing subscribers get their names and attributes overwritten.
 -- If $7 = true, update name/attribs. If $8 = true, update subscription status.
+-- $9 restricts existing subscribers to manageable lists; NULL permits all lists.
 -- Fork: name/attribs are never overwritten for a subscriber who belongs to a brand
 -- other than the imported lists' brand ("other"); "kept" reports it.
 WITH other AS (
@@ -133,6 +133,10 @@ sub AS (
         name=(CASE WHEN $7 AND NOT (SELECT v FROM other) THEN $3 ELSE s.name END),
         attribs=(CASE WHEN $7 AND NOT (SELECT v FROM other) THEN $4 ELSE s.attribs END),
         updated_at=NOW()
+    WHERE $9::INT[] IS NULL OR EXISTS (
+        SELECT 1 FROM subscriber_lists
+        WHERE subscriber_id = s.id AND list_id = ANY($9::INT[])
+    )
     RETURNING uuid, id, status
 ),
 subs AS (
@@ -247,7 +251,8 @@ listIDs AS (
     SELECT id FROM lists WHERE uuid = ANY($2::UUID[])
 )
 UPDATE subscriber_lists SET status='confirmed', meta=meta || $3, updated_at=NOW()
-    WHERE subscriber_id = (SELECT id FROM subID) AND list_id = ANY(SELECT id FROM listIDs);
+    WHERE subscriber_id = (SELECT id FROM subID) AND list_id = ANY(SELECT id FROM listIDs)
+        AND status = 'unconfirmed';
 
 -- name: unsubscribe-subscribers-from-lists
 WITH listIDs AS (
@@ -372,13 +377,9 @@ SELECT DISTINCT subscribers.id,
 
 -- name: query-subscribers-template
 -- raw: true
--- This raw query is reused in multiple queries (blocklist, add to list, delete)
--- etc., so it's kept has a raw template to be injected into other raw queries,
--- and for the same reason, it is not terminated with a semicolon.
+-- Select IDs in a read-only transaction before applying bulk actions.
 --
--- All queries that embed this query should expect
 -- $1=dry-run, $2=list IDs, $3=subscription status, $4=search, $5=subscriber status.
--- Their positional arguments should start from $6.
 SELECT DISTINCT subscribers.id FROM subscribers
 LEFT JOIN subscriber_lists
 ON (
@@ -398,12 +399,20 @@ LIMIT (CASE WHEN $1 THEN 1 END)
 
 -- name: delete-subscribers-by-query
 -- raw: true
-WITH subs AS (%query%)
+WITH subs AS (
+    SELECT id FROM (%query%) matched WHERE $2::INT[] IS NULL OR NOT EXISTS (
+        SELECT 1 FROM subscriber_lists WHERE subscriber_id = matched.id AND NOT (list_id = ANY($2))
+    )
+)
 DELETE FROM subscribers WHERE id=ANY(SELECT id FROM subs);
 
 -- name: blocklist-subscribers-by-query
 -- raw: true
-WITH subs AS (%query%),
+WITH subs AS (
+    SELECT id FROM (%query%) matched WHERE $2::INT[] IS NULL OR NOT EXISTS (
+        SELECT 1 FROM subscriber_lists WHERE subscriber_id = matched.id AND NOT (list_id = ANY($2))
+    )
+),
 b AS (
     UPDATE subscribers SET status='blocklisted', updated_at=NOW()
     WHERE id = ANY(SELECT id FROM subs)
@@ -415,20 +424,20 @@ UPDATE subscriber_lists SET status='unsubscribed', updated_at=NOW()
 -- raw: true
 WITH subs AS (%query%)
 INSERT INTO subscriber_lists (subscriber_id, list_id, status)
-    (SELECT a, b, (CASE WHEN $7 != '' THEN $7::subscription_status ELSE 'unconfirmed' END) FROM UNNEST(ARRAY(SELECT id FROM subs)) a, UNNEST($6::INT[]) b)
+    (SELECT a, b, (CASE WHEN $3 != '' THEN $3::subscription_status ELSE 'unconfirmed' END) FROM UNNEST(ARRAY(SELECT id FROM subs)) a, UNNEST($2::INT[]) b)
     ON CONFLICT (subscriber_id, list_id) DO NOTHING;
 
 -- name: delete-subscriptions-by-query
 -- raw: true
 WITH subs AS (%query%)
 DELETE FROM subscriber_lists
-    WHERE (subscriber_id, list_id) = ANY(SELECT a, b FROM UNNEST(ARRAY(SELECT id FROM subs)) a, UNNEST($6::INT[]) b);
+    WHERE (subscriber_id, list_id) = ANY(SELECT a, b FROM UNNEST(ARRAY(SELECT id FROM subs)) a, UNNEST($2::INT[]) b);
 
 -- name: unsubscribe-subscribers-from-lists-by-query
 -- raw: true
 WITH subs AS (%query%)
 UPDATE subscriber_lists SET status='unsubscribed', updated_at=NOW()
-    WHERE (subscriber_id, list_id) = ANY(SELECT a, b FROM UNNEST(ARRAY(SELECT id FROM subs)) a, UNNEST($6::INT[]) b);
+    WHERE (subscriber_id, list_id) = ANY(SELECT a, b FROM UNNEST(ARRAY(SELECT id FROM subs)) a, UNNEST($2::INT[]) b);
 
 
 -- privacy
@@ -444,17 +453,24 @@ subs AS (
     FROM lists
     LEFT JOIN subscriber_lists ON (subscriber_lists.list_id = lists.id)
     WHERE subscriber_lists.subscriber_id = (SELECT id FROM prof)
+        AND ($3 OR lists.id = ANY($4::INT[]))
 ),
 views AS (
     SELECT subject as campaign, COUNT(subscriber_id) as views FROM campaign_views
         LEFT JOIN campaigns ON (campaigns.id = campaign_views.campaign_id)
         WHERE subscriber_id = (SELECT id FROM prof)
+        AND ($3 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = campaign_views.campaign_id AND list_id = ANY($4::INT[])
+        ))
         GROUP BY campaigns.id ORDER BY campaigns.id
 ),
 clicks AS (
     SELECT url, COUNT(subscriber_id) as clicks FROM link_clicks
         LEFT JOIN links ON (links.id = link_clicks.link_id)
         WHERE subscriber_id = (SELECT id FROM prof)
+        AND ($3 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = link_clicks.campaign_id AND list_id = ANY($4::INT[])
+        ))
         GROUP BY links.id ORDER BY links.id
 )
 SELECT (SELECT email FROM prof) as email,
@@ -483,6 +499,9 @@ WITH views AS (
     FROM campaign_views cv
     LEFT JOIN campaigns c ON c.id = cv.campaign_id
     WHERE cv.subscriber_id = $1
+        AND ($2 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = cv.campaign_id AND list_id = ANY($3::INT[])
+        ))
     GROUP BY c.id, c.uuid, c.name, c.subject
     ORDER BY last_viewed_at DESC
 ),
@@ -500,6 +519,9 @@ clicks AS (
     LEFT JOIN links l ON l.id = lc.link_id
     LEFT JOIN campaigns c ON c.id = lc.campaign_id
     WHERE lc.subscriber_id = $1
+        AND ($2 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = lc.campaign_id AND list_id = ANY($3::INT[])
+        ))
     GROUP BY l.id, l.url, c.id, c.uuid, c.name, c.subject
     ORDER BY last_clicked_at DESC
 )
@@ -517,12 +539,18 @@ WITH weeks AS (
     SELECT DATE_TRUNC('week', created_at)::DATE AS date, COUNT(*) AS count
     FROM campaign_views
     WHERE subscriber_id = $1
+        AND ($2 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = campaign_views.campaign_id AND list_id = ANY($3::INT[])
+        ))
         AND created_at >= CURRENT_DATE - INTERVAL '12 months' AND created_at <= NOW()
     GROUP BY date
 ), clicks AS (
     SELECT DATE_TRUNC('week', created_at)::DATE AS date, COUNT(*) AS count
     FROM link_clicks
     WHERE subscriber_id = $1
+        AND ($2 OR EXISTS (
+            SELECT 1 FROM campaign_lists WHERE campaign_id = link_clicks.campaign_id AND list_id = ANY($3::INT[])
+        ))
         AND created_at >= CURRENT_DATE - INTERVAL '12 months' AND created_at <= NOW()
     GROUP BY date
 )

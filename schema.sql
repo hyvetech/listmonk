@@ -176,10 +176,12 @@ CREATE TABLE media (
     filename         TEXT NOT NULL,
     content_type     TEXT NOT NULL DEFAULT 'application/octet-stream',
     thumb            TEXT NOT NULL,
+    tags             TEXT[] NOT NULL DEFAULT '{}',
     meta             JSONB NOT NULL DEFAULT '{}',
     created_at       TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
 DROP INDEX IF EXISTS idx_media_filename; CREATE INDEX idx_media_filename ON media(provider, filename);
+DROP INDEX IF EXISTS idx_media_tags; CREATE INDEX idx_media_tags ON media USING GIN(tags);
 
 -- campaign_media
 DROP TABLE IF EXISTS campaign_media CASCADE;
@@ -229,6 +231,7 @@ CREATE TABLE settings (
 );
 DROP INDEX IF EXISTS idx_settings_key; CREATE INDEX idx_settings_key ON settings(key);
 INSERT INTO settings (key, value) VALUES
+    ('internal.secret_key', '""'),
     ('app.site_name', '"Mailing list"'),
     ('app.root_url', '"http://localhost:9000"'),
     ('app.favicon_url', '""'),
@@ -245,6 +248,7 @@ INSERT INTO settings (key, value) VALUES
     ('app.cache_slow_queries_interval', '"0 3 * * *"'),
     ('app.enable_public_archive', 'true'),
     ('app.enable_public_subscription_page', 'true'),
+    ('app.enable_public_subscription_api', 'false'),
     ('app.show_optin_page', 'true'),
     ('app.enable_public_archive_rss_content', 'true'),
     ('app.send_optin_confirmation', 'true'),
@@ -263,24 +267,15 @@ INSERT INTO settings (key, value) VALUES
     ('privacy.domain_allowlist', '[]'),
     ('privacy.record_optin_ip', 'false'),
     ('security.captcha', '{"altcha": {"enabled": false, "complexity": 300000}, "hcaptcha": {"enabled": false, "key": "", "secret": ""}}'),
-    ('security.oidc', '{"enabled": false, "provider_url": "", "provider_name": "", "client_id": "", "client_secret": "", "auto_create_users": false, "logout": false, "default_user_role_id": null, "default_list_role_id": null, "roles": []}'),
+    ('security.oidc', '{"enabled": false, "provider_url": "", "redirect_url": "", "provider_name": "", "client_id": "", "client_secret": "", "auto_create_users": false, "auto_sync_roles": false, "logout": false, "verify_email": true, "default_user_role_id": null, "default_list_role_id": null, "roles": []}'),
     ('security.trusted_urls', '[]'),
     ('security.session_duration', '"7d"'),
+    ('security.signed_links', '{"enabled": true, "ttl": "120d"}'),
     ('upload.provider', '"filesystem"'),
-    ('upload.max_file_size', '5000'),
+    ('upload.max_file_size', '25000'),
     ('upload.extensions', '["jpg","jpeg","png","gif","svg","*"]'),
-    ('upload.filesystem.upload_path', '"uploads"'),
-    ('upload.filesystem.upload_uri', '"/uploads"'),
-    ('upload.s3.url', '"https://ap-south-1.s3.amazonaws.com"'),
-    ('upload.s3.public_url', '""'),
-    ('upload.s3.aws_access_key_id', '""'),
-    ('upload.s3.aws_secret_access_key', '""'),
-    ('upload.s3.aws_default_region', '"ap-south-1"'),
-    ('upload.s3.bucket', '""'),
-    ('upload.s3.bucket_domain', '""'),
-    ('upload.s3.bucket_path', '"/"'),
-    ('upload.s3.bucket_type', '"public"'),
-    ('upload.s3.expiry', '"167h"'),
+    ('upload.filesystem', '{"upload_path": "uploads", "upload_uri": "/uploads"}'),
+    ('upload.s3', '{"url": "https://ap-south-1.s3.amazonaws.com", "public_url": "", "aws_access_key_id": "", "aws_secret_access_key": "", "aws_default_region": "ap-south-1", "bucket": "", "bucket_domain": "", "bucket_path": "/", "bucket_type": "public", "expiry": "167h"}'),
     ('smtp',
         '[{"enabled":true, "exclude_from_default":false, "host":"smtp.yoursite.com","port":25,"auth_protocol":"cram","username":"username","password":"password","hello_hostname":"","max_conns":10,"idle_timeout":"15s","wait_timeout":"5s","max_msg_retries":2,"msg_retry_delay":"10ms","tls_type":"STARTTLS","tls_skip_verify":false,"email_headers":[], "from_addresses":[]},
           {"enabled":false, "exclude_from_default":false, "host":"smtp.gmail.com","port":465,"auth_protocol":"login","username":"username@gmail.com","password":"password","hello_hostname":"","max_conns":10,"idle_timeout":"15s","wait_timeout":"5s","max_msg_retries":2,"msg_retry_delay":"10ms","tls_type":"TLS","tls_skip_verify":false,"email_headers":[], "from_addresses":[]}]'),
@@ -288,10 +283,9 @@ INSERT INTO settings (key, value) VALUES
     ('bounce.enabled', 'false'),
     ('bounce.webhooks_enabled', 'false'),
     ('bounce.actions', '{"soft": {"count": 2, "action": "none"}, "hard": {"count": 1, "action": "blocklist"}, "complaint" : {"count": 1, "action": "blocklist"}}'),
-    ('bounce.ses_enabled', 'false'),
+    ('bounce.ses', '{"enabled": false, "topic_arns": []}'),
     ('bounce.azure', '{"enabled": false, "shared_secret": "", "shared_secret_header": ""}'),
-    ('bounce.sendgrid_enabled', 'false'),
-    ('bounce.sendgrid_key', '""'),
+    ('bounce.sendgrid', '{"enabled": false, "key": ""}'),
     ('bounce.postmark', '{"enabled": false, "username": "", "password": ""}'),
     ('bounce.forwardemail', '{"enabled": false, "key": ""}'),
     ('bounce.lettermint', '{"enabled": false, "key": ""}'),
@@ -346,7 +340,7 @@ CREATE TABLE users (
     avatar           TEXT NULL,
     type             user_type NOT NULL DEFAULT 'user',
     user_role_id     INTEGER NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
-    list_role_id     INTEGER NULL REFERENCES roles(id) ON DELETE CASCADE,
+    list_role_id     INTEGER NULL REFERENCES roles(id) ON DELETE SET NULL,
     status           user_status NOT NULL DEFAULT 'disabled',
     twofa_type       twofa_type NOT NULL DEFAULT 'none',
     twofa_key        TEXT NULL,

@@ -16,6 +16,7 @@ import (
 	"github.com/knadh/listmonk/internal/tags"
 	"github.com/knadh/listmonk/models"
 	"github.com/labstack/echo/v5"
+	"github.com/lib/pq"
 )
 
 // Subscriber actions in a brand view (a brand selected in the switcher or
@@ -45,7 +46,7 @@ func brandDispatch(upstream, fork echo.HandlerFunc) echo.HandlerFunc {
 // brandRemoveSubscribers removes subscribers from the selected brand.
 func (a *App) brandRemoveSubscribers(c *echo.Context, ids []int) error {
 	u := auth.GetUser(c)
-	if err := a.hasSubPerm(u, auth.PermTypeManage, ids); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeManage, ids, true); err != nil {
 		return err
 	}
 	if _, _, err := a.fork.subs.Remove(u.BrandID(), ids); err != nil {
@@ -59,7 +60,7 @@ func (a *App) brandRemoveSubscribers(c *echo.Context, ids []int) error {
 // brandUnsubscribeSubscribers is the brand-view blocklist.
 func (a *App) brandUnsubscribeSubscribers(c *echo.Context, ids []int) error {
 	u := auth.GetUser(c)
-	if err := a.hasSubPerm(u, auth.PermTypeManage, ids); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeManage, ids, true); err != nil {
 		return err
 	}
 	if err := a.fork.subs.Unsubscribe(u.BrandID(), ids); err != nil {
@@ -270,7 +271,7 @@ func (a *App) guardSharedSubscriberEdit(next echo.HandlerFunc) echo.HandlerFunc 
 		c.Request().Body = io.NopCloser(bytes.NewReader(body))
 
 		id := getID(c)
-		if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}); err != nil {
+		if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}, false); err != nil {
 			return err
 		}
 		cur, err := a.core.GetSubscriber(id, "", "")
@@ -304,7 +305,7 @@ func (a *App) guardSharedSubscriberEdit(next echo.HandlerFunc) echo.HandlerFunc 
 func (a *App) BrandSubscriberSendOptin(c *echo.Context) error {
 	u := auth.GetUser(c)
 	id := getID(c)
-	if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}, false); err != nil {
 		return err
 	}
 	sub, err := a.core.GetSubscriber(id, "", "")
@@ -322,10 +323,27 @@ func (a *App) BrandSubscriberSendOptin(c *echo.Context) error {
 	return c.JSON(http.StatusOK, okResp{true})
 }
 
+// hasSubscriberLists is core.HasSubscriberLists for hasSubPerm. In a brand
+// view, requireAll covers the brand's lists only: a subscriber shared with
+// another brand stays editable in this one (guardSharedSubscriberEdit
+// protects the shared fields), but every one of their lists in this brand
+// must be permitted.
+func (a *App) hasSubscriberLists(u auth.User, subIDs, listIDs []int, requireAll bool) (map[int]bool, error) {
+	if !u.BrandScoped() || !requireAll {
+		return a.core.HasSubscriberLists(subIDs, listIDs, requireAll)
+	}
+	out, err := a.fork.subs.HasLists(u.BrandID(), subIDs, listIDs, requireAll)
+	if err != nil {
+		return nil, a.brandErr(err)
+	}
+	return out, nil
+}
+
 // subscriberActivity is core.GetSubscriberActivity limited, in a brand
-// view, to the brand's campaigns.
-func (a *App) subscriberActivity(c *echo.Context, id int) (models.SubscriberActivity, error) {
-	out, err := a.core.GetSubscriberActivity(id)
+// view, to the brand's campaigns. allLists and listIDs are upstream's list
+// permission filter.
+func (a *App) subscriberActivity(c *echo.Context, id int, allLists bool, listIDs []int) (models.SubscriberActivity, error) {
+	out, err := a.core.GetSubscriberActivity(id, allLists, listIDs)
 	if err != nil {
 		return out, err
 	}
@@ -371,13 +389,14 @@ func (a *App) subscriberActivity(c *echo.Context, id int) (models.SubscriberActi
 }
 
 // subscriberCharts is core.GetSubscriberCharts limited, in a brand view, to
-// the brand's campaigns.
-func (a *App) subscriberCharts(c *echo.Context, id int) (types.JSONText, error) {
+// the brand's campaigns. allLists and listIDs are upstream's list permission
+// filter.
+func (a *App) subscriberCharts(c *echo.Context, id int, allLists bool, listIDs []int) (types.JSONText, error) {
 	u := auth.GetUser(c)
 	if !u.BrandScoped() {
-		return a.core.GetSubscriberCharts(id)
+		return a.core.GetSubscriberCharts(id, allLists, listIDs)
 	}
-	out, err := a.fork.subs.Charts(u.BrandID(), id)
+	out, err := a.fork.subs.Charts(u.BrandID(), id, allLists, listIDs)
 	if err != nil {
 		return nil, a.brandErr(err)
 	}
@@ -386,11 +405,12 @@ func (a *App) subscriberCharts(c *echo.Context, id int) (types.JSONText, error) 
 
 // subscriberExportProfile is core.GetSubscriberProfileForExport limited, for
 // a brand (brandID > 0), to the brand's subscriptions and campaigns.
-func (a *App) subscriberExportProfile(brandID, id int, uuid string) (models.SubscriberExportProfile, error) {
+// allLists and listIDs are upstream's list permission filter.
+func (a *App) subscriberExportProfile(brandID, id int, uuid string, allLists bool, listIDs []int) (models.SubscriberExportProfile, error) {
 	if brandID == 0 {
-		return a.core.GetSubscriberProfileForExport(id, uuid)
+		return a.core.GetSubscriberProfileForExport(id, uuid, allLists, listIDs)
 	}
-	out, err := a.fork.subs.Export(brandID, id, uuid)
+	out, err := a.fork.subs.Export(brandID, id, uuid, allLists, listIDs)
 	if err != nil {
 		return out, a.brandErr(err)
 	}
@@ -406,10 +426,25 @@ func (a *App) BrandDeleteSubscriberActivity(c *echo.Context) error {
 	if typ != "campaign_views" && typ != "link_clicks" {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.Ts("globals.messages.invalidFields", "name", "type"))
 	}
-	if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}, true); err != nil {
 		return err
 	}
 	if err := a.fork.subs.DeleteActivity(u.BrandID(), id, typ); err != nil {
+		return a.brandErr(err)
+	}
+	return c.JSON(http.StatusOK, okResp{true})
+}
+
+// BrandDeleteSubscriberBounces is DeleteSubscriberBounces in a brand view:
+// only bounces on the brand's campaigns are deleted. Bounces are global
+// (they suppress sends in every brand), so another brand's stay.
+func (a *App) BrandDeleteSubscriberBounces(c *echo.Context) error {
+	u := auth.GetUser(c)
+	id := getID(c)
+	if err := a.hasSubPerm(u, auth.PermTypeManage, []int{id}, true); err != nil {
+		return err
+	}
+	if err := a.fork.subs.DeleteBounces(u.BrandID(), id); err != nil {
 		return a.brandErr(err)
 	}
 	return c.JSON(http.StatusOK, okResp{true})
@@ -450,7 +485,7 @@ func (a *App) GetSubscribersBrands(c *echo.Context) error {
 	if u.BrandScoped() {
 		return c.JSON(http.StatusOK, okResp{[]any{}})
 	}
-	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, ids); err != nil {
+	if err := a.hasSubPerm(u, auth.PermTypeGet|auth.PermTypeManage, ids, false); err != nil {
 		return err
 	}
 	out, err := a.fork.subs.Brands(ids)
@@ -479,10 +514,10 @@ var bounceSortFields = []string{"email", "campaign_name", "source", models.Field
 
 // queryBounces is core.QueryBounces limited, in a brand view, to bounces
 // on the brand's campaigns.
-func (a *App) queryBounces(c *echo.Context, campID, subID int, source, typ, orderBy, order string, offset, limit int) ([]models.Bounce, int, error) {
+func (a *App) queryBounces(c *echo.Context, campID, subID int, source, typ, orderBy, order string, offset, limit int, allLists bool, listIDs []int) ([]models.Bounce, int, error) {
 	u := auth.GetUser(c)
 	if !u.BrandScoped() {
-		return a.core.QueryBounces(campID, subID, source, typ, orderBy, order, offset, limit)
+		return a.core.QueryBounces(campID, subID, source, typ, orderBy, order, offset, limit, allLists, listIDs)
 	}
 
 	if !slices.Contains(bounceSortFields, orderBy) {
@@ -495,10 +530,13 @@ func (a *App) queryBounces(c *echo.Context, campID, subID int, source, typ, orde
 	if err != nil {
 		return nil, 0, a.brandErr(err)
 	}
-	q = strings.ReplaceAll(q, "%order%", orderBy+" "+order)
+	if orderBy == "campaign_name" {
+		orderBy = "campaigns.name"
+	}
+	q = strings.ReplaceAll(q, "%order%", orderBy+" "+order+", bounces.id "+order)
 
 	out := []models.Bounce{}
-	if err := a.db.Select(&out, q, 0, campID, subID, source, typ, offset, limit, u.BrandID()); err != nil {
+	if err := a.db.Select(&out, q, 0, campID, subID, source, typ, offset, limit, allLists, pq.Array(listIDs), u.BrandID()); err != nil {
 		return nil, 0, a.brandErr(err)
 	}
 	total := 0

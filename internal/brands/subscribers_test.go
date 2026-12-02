@@ -2,12 +2,22 @@ package brands_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/knadh/listmonk/internal/brands"
 	"github.com/knadh/listmonk/internal/forktest"
 )
+
+// fixtureDBs is each subsFixture's database, for tests that read it.
+var fixtureDBs = map[*brands.Subscribers]*sqlx.DB{}
+
+func subsDB(t *testing.T, subs *brands.Subscribers) *sqlx.DB {
+	t.Helper()
+	return fixtureDBs[subs]
+}
 
 // subsFixture: brand A (default, lists 101, 102) and brand B (list 201).
 // Subscriber 1 is in A only, 2 in A and B, 3 in B only, 4 in no list.
@@ -47,6 +57,7 @@ func subsFixture(t *testing.T) (*brands.Subscribers, func(string) string, int, i
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixtureDBs[subs] = db
 
 	// state returns "id:list:status,..." for a subscriber, or "gone".
 	state := func(q string) string {
@@ -135,7 +146,7 @@ func TestSubscriberBrandActivity(t *testing.T) {
 
 	// Charts count only the brand's campaigns.
 	sum := func(brand int, key string) int {
-		raw, err := subs.Charts(brand, 2)
+		raw, err := subs.Charts(brand, 2, true, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,7 +163,7 @@ func TestSubscriberBrandActivity(t *testing.T) {
 	}
 
 	// Export: shared profile, the brand's subscriptions and activity only.
-	exp, err := subs.Export(b, 2, "")
+	exp, err := subs.Export(b, 2, "", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,5 +181,83 @@ func TestSubscriberBrandActivity(t *testing.T) {
 	}
 	if sum(b, "campaign_views") != 0 || sum(a, "campaign_views") != 1 || sum(b, "link_clicks") != 1 {
 		t.Errorf("after delete: A views %d, B views %d, B clicks %d", sum(a, "campaign_views"), sum(b, "campaign_views"), sum(b, "link_clicks"))
+	}
+}
+
+// Upstream's list permission filter applies within the brand: activity on
+// campaigns outside the permitted lists, and subscriptions to lists outside
+// them, are left out.
+func TestSubscriberBrandActivityListPerms(t *testing.T) {
+	subs, _, _, b := subsFixture(t)
+
+	charts := func(listIDs []int) string {
+		raw, err := subs.Charts(b, 2, false, listIDs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ch map[string][]struct{ Count int }
+		_ = json.Unmarshal(raw, &ch)
+		n := 0
+		for _, p := range ch["campaign_views"] {
+			n += p.Count
+		}
+		return fmt.Sprint(n)
+	}
+	// Campaign 502 has no lists in the fixture: no permitted list covers it.
+	if got := charts([]int{201}); got != "0" {
+		t.Errorf("views with no campaign list = %s, want 0", got)
+	}
+
+	exp, err := subs.Export(b, 2, "", false, []int{999})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(exp.Subscriptions) != "[]" || string(exp.CampaignViews) != "[]" {
+		t.Errorf("export without permitted lists = %s %s", exp.Subscriptions, exp.CampaignViews)
+	}
+}
+
+// HasLists: requireAll covers the brand's lists only.
+func TestSubscriberHasBrandLists(t *testing.T) {
+	subs, _, a, b := subsFixture(t)
+
+	cases := []struct {
+		brand, sub int
+		lists      []int
+		all, want  bool
+	}{
+		{b, 2, []int{201}, true, true},      // also on A's 101: not B's business
+		{a, 1, []int{101}, true, false},     // 102 in A isn't permitted
+		{a, 1, []int{101}, false, true},     // one permitted list is enough
+		{a, 1, []int{101, 102}, true, true}, // all of A's
+		{b, 1, []int{201}, false, false},    // not on any of B's lists
+	}
+	for _, c := range cases {
+		got, err := subs.HasLists(c.brand, []int{c.sub}, c.lists, c.all)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[c.sub] != c.want {
+			t.Errorf("HasLists(brand %d, sub %d, %v, all=%v) = %v, want %v", c.brand, c.sub, c.lists, c.all, got[c.sub], c.want)
+		}
+	}
+}
+
+// DeleteBounces leaves bounces on other brands' campaigns.
+func TestSubscriberDeleteBrandBounces(t *testing.T) {
+	subs, _, a, b := subsFixture(t)
+	db := subsDB(t, subs)
+	forktest.MustExec(t, db, `INSERT INTO bounces (subscriber_id, campaign_id, type, source) VALUES
+		(2, 501, 'hard', 'api'), (2, 502, 'hard', 'api'), (2, NULL, 'hard', 'api')`)
+
+	if err := subs.DeleteBounces(b, 2); err != nil {
+		t.Fatal(err)
+	}
+	var left []int
+	if err := db.Select(&left, `SELECT COALESCE(campaign_id, 0) FROM bounces WHERE subscriber_id = 2 ORDER BY 1`); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(left) != "[0 501]" {
+		t.Errorf("bounces left after brand %d delete = %v, want [0 501] (A's %d and none)", b, left, a)
 	}
 }

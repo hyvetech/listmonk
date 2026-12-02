@@ -72,14 +72,14 @@ func (c *Core) GetSubscriber(id int, uuid, email string) (models.Subscriber, err
 	return out[0], nil
 }
 
-// HasSubscriberLists checks if the given subscribers have at least one of the given lists.
-func (c *Core) HasSubscriberLists(subIDs []int, listIDs []int) (map[int]bool, error) {
+// HasSubscriberLists checks for a permitted list, optionally requiring all lists to be permitted.
+func (c *Core) HasSubscriberLists(subIDs []int, listIDs []int, requireAll bool) (map[int]bool, error) {
 	res := []struct {
 		SubID int  `db:"subscriber_id"`
 		Has   bool `db:"has"`
 	}{}
 
-	if err := c.q.HasSubscriberLists.Select(&res, pq.Array(subIDs), pq.Array(listIDs)); err != nil {
+	if err := c.q.HasSubscriberLists.Select(&res, pq.Array(subIDs), pq.Array(listIDs), requireAll); err != nil {
 		c.log.Printf("error fetching subscriber: %v", err)
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			c.i18n.Ts("globals.messages.errorFetching", "name", "{globals.terms.subscriber}", "error", pqErrMsg(err)))
@@ -177,7 +177,7 @@ func (c *Core) QuerySubscribers(searchStr, queryExp string, listIDs []int, subSt
 	}
 
 	// Lazy load lists for each subscriber.
-	if err := out.LoadLists(c.q.GetSubscriberListsLazy); err != nil {
+	if err := out.LoadLists(tx.Stmtx(c.q.GetSubscriberListsLazy)); err != nil {
 		c.log.Printf("error fetching subscriber lists: %v", err)
 		return nil, 0, echo.NewHTTPError(http.StatusInternalServerError,
 			c.i18n.Ts("globals.messages.errorFetching", "name", "{globals.terms.subscribers}", "error", pqErrMsg(err)))
@@ -214,14 +214,14 @@ func (c *Core) GetSubscriberLists(subID int, uuid string, listIDs []int, listUUI
 // GetSubscriberProfileForExport returns the subscriber's profile data as a JSON exportable.
 // Get the subscriber's data. A single query that gets the profile, list subscriptions, campaign views,
 // and link clicks. Names of private lists are replaced with "Private list".
-func (c *Core) GetSubscriberProfileForExport(id int, uuid string) (models.SubscriberExportProfile, error) {
+func (c *Core) GetSubscriberProfileForExport(id int, uuid string, allLists bool, listIDs []int) (models.SubscriberExportProfile, error) {
 	var uu any
 	if uuid != "" {
 		uu = uuid
 	}
 
 	var out models.SubscriberExportProfile
-	if err := c.q.ExportSubscriberData.Get(&out, id, uu); err != nil {
+	if err := c.q.ExportSubscriberData.Get(&out, id, uu, allLists, pq.Array(listIDs)); err != nil {
 		c.log.Printf("error fetching subscriber export data: %v", err)
 
 		return models.SubscriberExportProfile{}, echo.NewHTTPError(http.StatusInternalServerError,
@@ -232,9 +232,9 @@ func (c *Core) GetSubscriberProfileForExport(id int, uuid string) (models.Subscr
 }
 
 // GetSubscriberActivity returns the subscriber's campaign views and link clicks for the Activity tab.
-func (c *Core) GetSubscriberActivity(id int) (models.SubscriberActivity, error) {
+func (c *Core) GetSubscriberActivity(id int, allLists bool, listIDs []int) (models.SubscriberActivity, error) {
 	var out models.SubscriberActivity
-	if err := c.q.GetSubscriberActivity.Get(&out, id); err != nil {
+	if err := c.q.GetSubscriberActivity.Get(&out, id, allLists, pq.Array(listIDs)); err != nil {
 		c.log.Printf("error fetching subscriber activity: %v", err)
 
 		return models.SubscriberActivity{}, echo.NewHTTPError(http.StatusInternalServerError,
@@ -245,9 +245,9 @@ func (c *Core) GetSubscriberActivity(id int) (models.SubscriberActivity, error) 
 }
 
 // GetSubscriberCharts returns subscriber views and clicks.
-func (c *Core) GetSubscriberCharts(id int) (types.JSONText, error) {
+func (c *Core) GetSubscriberCharts(id int, allLists bool, listIDs []int) (types.JSONText, error) {
 	var out types.JSONText
-	if err := c.q.GetSubscriberCharts.Get(&out, id); err != nil {
+	if err := c.q.GetSubscriberCharts.Get(&out, id, allLists, pq.Array(listIDs)); err != nil {
 		return nil, echo.NewHTTPError(http.StatusInternalServerError,
 			c.i18n.Ts("globals.messages.errorFetching", "name", "subscriber charts", "error", pqErrMsg(err)))
 	}
@@ -432,7 +432,7 @@ func (c *Core) UpdateSubscriber(id int, sub models.Subscriber) (models.Subscribe
 			c.i18n.Ts("globals.messages.errorUpdating", "name", "{globals.terms.subscriber}", "error", pqErrMsg(err)))
 	}
 
-	out, err := c.GetSubscriber(sub.ID, "", sub.Email)
+	out, err := c.GetSubscriber(id, "", "")
 	if err != nil {
 		return models.Subscriber{}, err
 	}
@@ -478,7 +478,7 @@ func (c *Core) UpdateSubscriberWithLists(id int, sub models.Subscriber, listIDs 
 			c.i18n.Ts("globals.messages.errorUpdating", "name", "{globals.terms.subscriber}", "error", pqErrMsg(err)))
 	}
 
-	out, err := c.GetSubscriber(sub.ID, "", sub.Email)
+	out, err := c.GetSubscriber(id, "", "")
 	if err != nil {
 		return models.Subscriber{}, false, err
 	}
@@ -508,8 +508,8 @@ func (c *Core) BlocklistSubscribers(subIDs []int) error {
 }
 
 // BlocklistSubscribersByQuery blocklists the given list of subscribers.
-func (c *Core) BlocklistSubscribersByQuery(searchStr, queryExp string, listIDs []int, subStatus, subscriberStatus string) error {
-	if err := c.execSubQueryTpl(searchStr, sanitizeSQLExp(queryExp), c.q.BlocklistSubscribersByQuery, listIDs, subStatus, subscriberStatus); err != nil {
+func (c *Core) BlocklistSubscribersByQuery(searchStr, queryExp string, listIDs []int, subStatus, subscriberStatus string, permittedListIDs []int) error {
+	if err := c.execSubQueryTpl(searchStr, sanitizeSQLExp(queryExp), c.q.BlocklistSubscribersByQuery, listIDs, subStatus, subscriberStatus, pq.Array(permittedListIDs)); err != nil {
 		c.log.Printf("error blocklisting subscribers: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError,
 			c.i18n.Ts("subscribers.errorBlocklisting", "error", pqErrMsg(err)))
@@ -537,8 +537,8 @@ func (c *Core) DeleteSubscribers(subIDs []int, subUUIDs []string) error {
 }
 
 // DeleteSubscribersByQuery deletes subscribers by a given arbitrary query expression.
-func (c *Core) DeleteSubscribersByQuery(searchStr, queryExp string, listIDs []int, subStatus, subscriberStatus string) error {
-	err := c.execSubQueryTpl(searchStr, sanitizeSQLExp(queryExp), c.q.DeleteSubscribersByQuery, listIDs, subStatus, subscriberStatus)
+func (c *Core) DeleteSubscribersByQuery(searchStr, queryExp string, listIDs []int, subStatus, subscriberStatus string, permittedListIDs []int) error {
+	err := c.execSubQueryTpl(searchStr, sanitizeSQLExp(queryExp), c.q.DeleteSubscribersByQuery, listIDs, subStatus, subscriberStatus, pq.Array(permittedListIDs))
 	if err != nil {
 		c.log.Printf("error deleting subscribers: %v", err)
 		return echo.NewHTTPError(http.StatusInternalServerError,
@@ -722,35 +722,34 @@ func traverseQueryPlan(node map[string]any, tables map[string]struct{}) {
 	}
 }
 
-// compileSubscriberQueryTpl takes an arbitrary WHERE expressions
-// to filter subscribers from the subscribers table and prepares a query
-// using the raw `query-subscribers-template` template. It sanitizes the
-// query by dry-running it as a read only query.
-func (c *Core) compileSubscriberQueryTpl(searchStr, queryExp string, subStatus, subscriberStatus string) (string, error) {
+// querySubscriberIDs resolves an arbitrary WHERE expression to subscriber IDs
+// inside a read-only transaction. Only these IDs may be used in a writable query.
+func (c *Core) querySubscriberIDs(searchStr, queryExp string, listIDs []int, subStatus, subscriberStatus string) ([]int, error) {
 	// There's an arbitrary query condition.
 	cond := "TRUE"
 	if queryExp != "" {
 		cond = queryExp
 	}
 
-	// Validate before executing the dry run.
+	// Validate the same query and arguments used to select the IDs.
 	stmt := strings.ReplaceAll(c.q.QuerySubscribersTpl, "%query%", cond)
-	if err := validateQueryTables(c.db, stmt, allowedSubQueryTables, true, pq.Int64Array{}, subStatus, searchStr, subscriberStatus); err != nil {
-		return "", err
+	args := []any{false, pq.Array(listIDs), subStatus, searchStr, subscriberStatus}
+	if err := validateQueryTables(c.db, stmt, allowedSubQueryTables, args...); err != nil {
+		return nil, err
 	}
 
 	tx, err := c.db.BeginTxx(context.Background(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer tx.Rollback()
 
-	// Perform the dry run.
-	if _, err := tx.Exec(stmt, true, pq.Int64Array{}, subStatus, searchStr, subscriberStatus); err != nil {
-		return "", err
+	var ids []int
+	if err := tx.Select(&ids, stmt, args...); err != nil {
+		return nil, err
 	}
 
-	return stmt, nil
+	return ids, nil
 }
 
 // execSubQueryTpl takes an arbitrary WHERE expressions and a subscriber
@@ -759,21 +758,21 @@ func (c *Core) compileSubscriberQueryTpl(searchStr, queryExp string, subStatus, 
 func (c *Core) execSubQueryTpl(searchStr, queryExp, baseQueryTpl string, listIDs []int, subStatus, subscriberStatus string, args ...any) error {
 	queryExp, subStatus = models.ApplyOrphanFilter(queryExp, subStatus)
 
-	// Perform a dry run.
-	filterExp, err := c.compileSubscriberQueryTpl(searchStr, queryExp, subStatus, subscriberStatus)
-	if err != nil {
-		return err
-	}
-
 	if len(listIDs) == 0 {
 		listIDs = []int{}
 	}
 
-	// Insert the subscriber filter query into the target query.
-	stmt := strings.ReplaceAll(baseQueryTpl, "%query%", filterExp)
+	ids, err := c.querySubscriberIDs(searchStr, queryExp, listIDs, subStatus, subscriberStatus)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
 
-	// First argument is the boolean indicating if the query is a dry run.
-	a := append([]any{false, pq.Array(listIDs), subStatus, searchStr, subscriberStatus}, args...)
+	// Never interpolate the user expression into a writable statement.
+	stmt := strings.ReplaceAll(baseQueryTpl, "%query%", "SELECT UNNEST($1::INT[]) AS id")
+	a := append([]any{pq.Array(ids)}, args...)
 
 	// Execute the query on the DB.
 	if _, err := c.db.Exec(stmt, a...); err != nil {
@@ -802,7 +801,7 @@ func (c *Core) sendOptinConfirmation(sub models.Subscriber, listIDs []int, publi
 		// so that new subscriptions don't get throttled.
 		slices.Sort(pending)
 		key := fmt.Sprintf("%s:%v", strings.ToLower(strings.TrimSpace(sub.Email)), pending)
-		if !c.optinThrottle.Insert(key, true) {
+		if !c.optinThrottle.Set(key) {
 			return len(pending), nil
 		}
 		listIDs = pending

@@ -2,9 +2,9 @@ import Alpine from 'alpinejs';
 import { lineChart } from '../charts.js';
 import {
   api,
-  urls,
   config,
   i18n,
+  urls,
 } from '../main.js';
 import * as u from '../utils.js';
 
@@ -55,7 +55,7 @@ function component(list = null) {
       if (count === 0 || !(await u.confirm(i18n.ts('globals.messages.confirmDelete', {
         num: count,
         name: i18n.tc('globals.terms.list', count).toLowerCase(),
-      })))) {
+      }) + ' ' + i18n.t('lists.confirmDelete')))) {
         return;
       }
 
@@ -103,7 +103,7 @@ function component(list = null) {
         type: this.form.type,
         optin: this.form.optin,
         status: this.form.status,
-        tags: this.form.tags,
+        tags: u.normalizeTags(this.form.tags),
         description: this.form.description || '',
         brand_id: this.form.brand_id || 0, // fork: ignored on update.
       };

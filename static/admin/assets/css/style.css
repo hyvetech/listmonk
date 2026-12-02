@@ -97,15 +97,12 @@
 html,
 body {
     height: 100%;
-}
-
-html,
-body {
     background: var(--body);
 }
 
 body {
     font-family: var(--font-sans);
+    min-width: 320px;
 }
 
 a {
@@ -164,6 +161,17 @@ table {
     &:hover:not(:disabled):not([aria-disabled="true"]) {
         border-color: var(--faint-foreground);
     }
+}
+
+
+:is(.button, button).auto {
+    display: inline-block;
+    min-width: 0;
+    max-width: min(20rem, 100%);
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 
@@ -227,6 +235,24 @@ ot-tabs:not(:defined) {
     }
 }
 
+.autocomp {
+    background: var(--card);
+    color: var(--foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-medium);
+    box-shadow: var(--shadow-medium);
+
+    .autocomp-item {
+        padding: var(--space-2) var(--space-3);
+        cursor: pointer;
+
+        &:hover,
+        &[aria-selected="true"] {
+            background: var(--accent);
+        }
+    }
+}
+
 fieldset {
     &.card {
         padding-block-start: var(--space-4);
@@ -267,7 +293,8 @@ dialog {
         justify-content: flex-end;
         padding: var(--space-3) var(--space-4) var(--space-4) var(--space-3);
 
-        button {
+        > button,
+        > form > button {
             min-width: 75px;
         }
     }
@@ -651,6 +678,10 @@ main {
         padding-block-start: var(--space-6);
         padding-inline: 0;
         margin-bottom: var(--space-6);
+
+        > section {
+            margin-block-end: var(--space-6);
+        }
     }
 }
 
@@ -960,6 +991,7 @@ td > .empty-state {
         .timestamp-sort {
             display: flex;
             align-items: center;
+            justify-content: space-between;
             gap: var(--space-1);
         }
 
@@ -1097,6 +1129,7 @@ td > .empty-state {
 }
 
 .media-picker-modal {
+    border-color: light-dark(var(--faint-foreground), var(--border));
     padding: 0;
     min-width: min(90vw, 900px);
     max-height: calc(100vh - 40px);
@@ -1233,6 +1266,7 @@ visual-editor {
 /* Sections */
 
 section.dashboard,
+section.campaign,
 section.lists,
 section.subscribers {
     .chart-box {
@@ -1577,6 +1611,53 @@ section.import {
 }
 
 /* Media */
+.media-tags {
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+
+    a {
+        flex-shrink: 0;
+    }
+}
+
+.media-preview {
+    width: 900px;
+
+    img {
+        max-width: 100%;
+        max-height: 65vh;
+        object-fit: contain;
+    }
+
+    .ext {
+        display: inline-block;
+        padding: var(--space-8);
+        font-size: var(--text-1);
+    }
+
+    .dialog-foot {
+        flex-direction: column;
+        align-items: stretch;
+
+        form {
+            flex-wrap: nowrap;
+            justify-content: flex-end;
+            min-width: 0;
+        }
+
+        ot-taginput {
+            flex: 1;
+            min-width: 0;
+        }
+
+        > form > button {
+            flex-shrink: 0;
+        }
+    }
+}
+
 .media-files,
 .attachments {
     .gallery {
@@ -1637,47 +1718,55 @@ section.import {
     }
 }
 
+/* Shared sidebar navigation. */
+.sidebar-layout {
+    display: flex;
+    align-items: stretch;
+    gap: var(--space-6);
+    min-width: 0;
+
+    > .sidebar-content {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+}
+
+.sidebar-nav {
+    display: flex;
+    flex: 0 0 auto;
+    flex-direction: column;
+    align-items: stretch;
+    gap: calc(var(--space-1) * 2);
+    width: 12rem;
+    padding: 0;
+    background: transparent;
+    align-self: flex-start;
+    position: sticky;
+    top: var(--space-4);
+
+    > :is(a, [role="tab"]) {
+        display: flex;
+        justify-content: flex-start;
+        font-size: var(--text-7);
+        font-weight: normal;
+        padding: var(--space-1) var(--space-2);
+        color: var(--muted-foreground);
+        border-radius: var(--radius-small);
+        box-shadow: none;
+        text-decoration: none;
+        overflow-wrap: anywhere;
+    }
+
+    > :is(a, [role="tab"]):is(:hover, [aria-selected="true"], [aria-current="page"]) {
+        background: light-dark(rgb(0 85 212 / 0.08), rgb(255 255 255 / 0.08));
+        color: var(--foreground);
+    }
+}
+
 /* Settings */
 .settings {
-    .settings-tabs {
-        display: flex;
-        align-items: stretch;
-        gap: var(--space-6);
-        min-width: 0;
-
-        .settings-sidebar {
-            display: flex;
-            flex: 0 0 auto;
-            flex-direction: column;
-            align-items: stretch;
-            gap: calc(var(--space-1) * 2);
-            width: 12rem;
-            padding: 0;
-            background: transparent;
-            align-self: flex-start;
-            position: sticky;
-            top: var(--space-4);
-
-            [role="tab"] {
-                justify-content: flex-start;
-                font-weight: normal;
-                padding: var(--space-1) var(--space-2);
-                color: var(--muted-foreground);
-                border-radius: var(--radius-small);
-                box-shadow: none;
-            }
-
-            [role="tab"]:is(:hover, [aria-selected="true"]) {
-                background: light-dark(rgb(0 85 212 / 0.08), rgb(255 255 255 / 0.08));
-                color: var(--foreground);
-            }
-        }
-
-        >[role="tabpanel"] {
-            flex: 1 1 auto;
-            min-width: 0;
-            padding-block: 0;
-        }
+    .settings-tabs > [role="tabpanel"] {
+        padding-block: 0;
     }
 
     [role="tabpanel"] > hr,
@@ -1854,6 +1943,28 @@ section.users {
     }
 }
 
+/* Public admin pages */
+body.admin-public {
+    height: auto;
+    padding: 60px 16px 30px;
+
+    .page-title {
+        margin-bottom: var(--space-6);
+    }
+
+    .public-container {
+        width: 100%;
+        max-width: 450px;
+        margin: 0 auto;
+    }
+
+    .auth-logo img {
+        width: auto;
+        max-height: 24px;
+    }
+}
+
+
 /* Responsive */
 @media (max-width: 769px) {
     main > .container {
@@ -1941,10 +2052,10 @@ section.users {
         }
     }
 
-    .settings .settings-tabs {
+    .sidebar-layout {
         display: block;
 
-        > [role="tablist"] {
+        > .sidebar-nav {
             margin: 0 0 var(--space-4);
             position: static;
             width: auto;
@@ -2405,4 +2516,344 @@ aside[data-sidebar] > footer#footer {
     aside[data-sidebar] > footer#footer .sidebar-credit {
         display: none;
     }
+}
+
+/* fork: the dashboard (partials/dashboard-fork.html) and the Automations
+   overview (views/automations.html) share the range picker and tiles. */
+.text-warning { color: var(--warning); }
+
+:is(section.dashboard, section.automations) {
+    .dash-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-4);
+
+        [role="tablist"] {
+            margin: 0;
+        }
+    }
+
+    .dash-custom {
+        padding: var(--space-4);
+        min-width: 16rem;
+    }
+
+    .dash-tiles {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: var(--space-4);
+
+        @media (max-width: 1280px) {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        @media (max-width: 769px) {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    .dash-tile {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-1);
+        padding: var(--space-4) var(--space-5);
+        min-width: 0;
+        font-variant-numeric: tabular-nums;
+
+        &.level-warn { border-color: var(--warning); .dash-tile-value { color: var(--warning); } }
+        &.level-bad { border-color: var(--danger); .dash-tile-value { color: var(--danger); } }
+    }
+
+    .dash-tile-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: var(--space-2);
+    }
+
+    .dash-tile-value {
+        font-size: var(--text-2);
+        font-weight: var(--font-semibold);
+        line-height: 1.2;
+    }
+
+    .dash-tile-sub {
+        font-size: var(--text-8);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .dash-delta {
+        font-size: var(--text-7);
+        white-space: nowrap;
+
+        &.trend-good { color: var(--success); }
+        &.trend-bad { color: var(--danger); }
+    }
+
+    .dash-chart-tabs {
+        margin: 0;
+
+        [role="tab"] {
+            font-size: var(--text-7);
+        }
+    }
+
+    .dash-status {
+        margin-block-end: var(--space-4);
+    }
+
+    .dashboard-health dd,
+    table {
+        font-variant-numeric: tabular-nums;
+    }
+
+    .dash-audience {
+        flex-wrap: wrap;
+        font-size: var(--text-7);
+    }
+
+    .dash-server {
+        summary {
+            cursor: pointer;
+        }
+
+        > dl {
+            margin-block-start: var(--space-4);
+        }
+    }
+}
+
+/* fork: the collapsible sidebar (assets/js/fork-sidebar.js). Collapsed,
+   it's an icon strip: the menu keeps its full width inside and the strip
+   clips it, so nothing reflows. Hovering (or focusing) it slides the full
+   menu out over the page after a moment; leaving slides it back. The
+   arrow beside the logo pins it open or collapses it. Phones keep the
+   slide-in menu. */
+aside[data-sidebar] > .sidebar-branding {
+    > a {
+        flex: 0 0 auto;
+
+        svg {
+            aspect-ratio: 43.135 / 8.038;
+        }
+
+        svg.logo-mark {
+            display: none;
+            aspect-ratio: 1;
+            height: 22px;
+        }
+    }
+
+    .sidebar-collapse {
+        flex: 0 0 auto;
+        width: auto;
+        min-width: 0;
+        height: auto;
+        margin-inline-start: auto;
+        padding: var(--space-1);
+        border: 0;
+        background: transparent;
+        color: var(--muted-foreground);
+        line-height: 1;
+
+        &:hover {
+            background: var(--accent);
+            color: var(--foreground);
+        }
+
+        /* The branding's "svg { width: auto }" (for the logo) would make
+           the icon 300px wide. */
+        svg.icon {
+            display: block;
+            width: 1rem;
+            height: 1rem;
+            margin: 0;
+            transition: transform 0.2s ease;
+        }
+    }
+}
+
+@media (min-width: 770px) {
+    #app[data-sidebar-layout] > aside[data-sidebar] {
+        border-inline-end: 1px solid var(--border);
+        padding-inline-end: var(--space-3);
+    }
+
+    #app[data-sidebar-layout][data-sidebar-collapsed] {
+        --strip: 4rem;
+        --menu: calc(12rem + var(--space-5));
+        --ease: cubic-bezier(0.32, 0.72, 0, 1);
+
+        grid-template-columns: var(--strip) minmax(0, var(--container-max));
+        column-gap: var(--space-8);
+
+        > aside[data-sidebar] {
+            /* Slides out over the page, with the page's own background. */
+            z-index: 30;
+            width: var(--strip);
+            margin-inline-start: calc(-1 * var(--space-5));
+            padding-inline: var(--space-3);
+            overflow: hidden;
+            background: var(--body);
+            transition: width 0.26s var(--ease), box-shadow 0.26s var(--ease);
+
+            /* The menu keeps its width inside; the strip clips it. */
+            > .sidebar-branding,
+            > nav,
+            > footer {
+                width: var(--menu);
+            }
+
+            /* The circle in the strip's middle, the arrow beside it. The
+               arrow never moves, so it can be clicked while the menu slides. */
+            > .sidebar-branding {
+                padding-inline-start: calc((var(--strip) - 22px) / 2 - var(--space-3));
+
+                > a svg {
+                    display: none;
+                }
+
+                > a svg.logo-mark {
+                    display: block;
+                }
+
+                .sidebar-collapse {
+                    position: absolute;
+                    inset-inline-start: calc(var(--strip) - 1.3rem);
+                    padding: 2px;
+
+                    svg.icon {
+                        width: 0.85rem;
+                        height: 0.85rem;
+                        transform: rotate(180deg);
+                    }
+                }
+            }
+
+            /* Icons centred in the strip; the item (and its highlight)
+               grows with the menu. */
+            > nav > ul > li > a,
+            > nav > ul > li > details > summary {
+                width: calc(var(--strip) - 2 * var(--space-3));
+                padding-inline-start: calc((var(--strip) - 1rem) / 2 - var(--space-3));
+                gap: var(--space-4);
+                overflow: hidden;
+                white-space: nowrap;
+                /* The labels (bare text) are hidden by their colour, so no
+                   sliver shows at the strip's edge, and fade in with it. */
+                color: transparent;
+                transition: width 0.26s var(--ease), color 0.12s ease;
+
+                .icon {
+                    flex-shrink: 0;
+                    margin: 0;
+                    color: var(--muted-foreground);
+                }
+
+                &[aria-current] .icon,
+                &:hover .icon {
+                    color: var(--foreground);
+                }
+            }
+
+            > nav summary::after,
+            > footer#footer > span,
+            > footer#footer .sidebar-credit span {
+                opacity: 0;
+                transition: opacity 0.12s ease;
+            }
+
+            /* Sections start closed in the strip (assets/js/fork-sidebar.js);
+               keep any open one's pages out of the strip. */
+            &:not([data-peek], :has(> nav:focus-within)) {
+                > nav details > ul {
+                    display: none;
+                }
+            }
+
+            /* Slid out: the pointer reached the menu items (data-peek, set
+               by fork-sidebar.js, kept while it's anywhere on the sidebar),
+               or the keyboard is in them. */
+            &:is([data-peek], :has(> nav:focus-within)) {
+                width: calc(var(--menu) + 2 * var(--space-3));
+                box-shadow: var(--shadow-large);
+
+                > nav > ul > li > a,
+                > nav > ul > li > details > summary {
+                    width: 100%;
+                    color: var(--muted-foreground);
+                    transition: width 0.26s var(--ease), color 0.2s ease 0.1s;
+
+                    &:is(:hover, [aria-current]) {
+                        color: var(--foreground);
+                    }
+                }
+
+                > nav > ul > li > details[open] > summary {
+                    color: var(--foreground);
+                }
+
+                > nav summary::after,
+                > footer#footer > span,
+                > footer#footer .sidebar-credit span {
+                    opacity: 1;
+                    transition: opacity 0.2s ease 0.1s;
+                }
+            }
+        }
+    }
+}
+
+/* fork: the Automations overview. */
+section.automations {
+    .auto-status {
+        flex-wrap: wrap;
+        font-size: var(--text-7);
+
+        .auto-links {
+            margin-inline-start: auto;
+        }
+    }
+
+    .step-bars {
+        display: flex;
+        align-items: flex-end;
+        gap: 2px;
+        height: 1.75rem;
+        min-width: 3rem;
+    }
+
+    .step-bar {
+        flex: 1 1 0;
+        max-width: 0.75rem;
+        min-height: 2px;
+        height: var(--h);
+        background: var(--primary);
+        border-radius: 2px 2px 0 0;
+        opacity: 0.85;
+    }
+
+    .auto-upcoming dd {
+        font-variant-numeric: tabular-nums;
+        font-weight: var(--font-semibold);
+    }
+
+    .auto-activity {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        font-size: var(--text-7);
+
+        .badge {
+            font-size: var(--text-8);
+        }
+    }
+
+    .activity-sequence_converted { color: var(--success); }
+    .activity-rule_failed,
+    .activity-rule_capped { color: var(--danger); }
 }

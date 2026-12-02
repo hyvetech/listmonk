@@ -22,8 +22,8 @@ test('the logo text is light on the dark theme and dark on the light one', async
 test('the sidebar credits Hyvetech', async ({ page }) => {
   await page.goto('/admin');
   const credit = page.getByTestId('sidebar-credit');
-  await expect(credit).toHaveText('Hyvetech');
-  await expect(credit).toHaveAttribute('title', 'Built by Hyvetech');
+  await expect(credit).toHaveText('hyvetech');
+  await expect(credit).toHaveAttribute('title', 'Built by hyvetech');
   await expect(credit).toHaveAttribute('href', 'https://www.hyvetech.com');
   await expect(credit).toHaveAttribute('target', '_blank');
 });

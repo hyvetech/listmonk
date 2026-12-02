@@ -71,6 +71,8 @@ type dashboardView struct {
 	Campaigns        models.Campaigns
 	System           systemStats
 	CacheSlowQueries bool
+
+	Dash forkDashboard // fork
 }
 
 // ViewDashboard renders the admin dashboard (home) page.
@@ -80,7 +82,8 @@ func (a *App) ViewDashboard(c *echo.Context) error {
 		return err
 	}
 
-	charts, err := a.dashboardCharts(c) // fork: brand scope
+	sys := getSystemStats()
+	dash, err := a.forkDashboard(c, sys) // fork: the range-picked dashboard replaces the charts
 	if err != nil {
 		return err
 	}
@@ -100,9 +103,9 @@ func (a *App) ViewDashboard(c *echo.Context) error {
 	data := dashboardView{
 		adminView:        newAdminView(c, a.i18n.T("globals.terms.dashboard"), "", "dashboard"),
 		Counts:           cnt,
-		Charts:           charts,
+		Dash:             dash, // fork
 		Campaigns:        camps,
-		System:           getSystemStats(),
+		System:           sys,
 		CacheSlowQueries: ko.Bool("app.cache_slow_queries"),
 	}
 

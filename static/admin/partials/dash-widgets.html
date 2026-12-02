@@ -1,0 +1,39 @@
+{{- /* fork: widgets shared by the dashboard and the Automations overview.
+	dash-range-picker takes a dict: R (the reports.DashRange), Ranges and L
+	(reports.DashRanges; cmd/fork_dashboard.go dashRangeParams).
+	dash-tiles takes the headline numbers ([]dashTile). */ -}}
+{{ define "dash-range-picker" -}}
+	<div class="dash-ranges hstack gap-2" data-testid="dash-ranges">
+		<div role="tablist" data-variant="primary">
+			{{- range .Ranges }}{{ if ne . "custom" }}
+				<a role="tab" href="?range={{ . }}" data-range="{{ . }}" aria-selected="{{ eq . $.R.Key }}">{{ $.L.T (printf "dashboard.range.%s" .) }}</a>
+			{{- end }}{{ end }}
+		</div>
+		<ot-dropdown>
+			<button type="button" class="{{ if eq $.R.Key "custom" }}{{ else }}outline {{ end }}small" popovertarget="dash-custom" data-testid="dash-custom">
+				{{ Icon "calendar" }} {{ if eq $.R.Key "custom" }}{{ $.R.FromDate }} – {{ $.R.ToDate }}{{ else }}{{ $.L.T "dashboard.range.custom" }}{{ end }}
+			</button>
+			<form popover id="dash-custom" method="get" class="dash-custom vstack gap-3">
+				<input type="hidden" name="range" value="custom" />
+				<label data-field>{{ $.L.T "globals.fields.fromDate" }}<input type="date" name="from" value="{{ $.R.FromDate }}" required /></label>
+				<label data-field>{{ $.L.T "globals.fields.toDate" }}<input type="date" name="to" value="{{ $.R.ToDate }}" required /></label>
+				<button type="submit">{{ $.L.T "globals.buttons.apply" }}</button>
+			</form>
+		</ot-dropdown>
+	</div>
+{{- end }}
+
+{{ define "dash-tiles" -}}
+	<section class="dash-tiles" data-testid="dash-tiles">
+		{{- range $t := . }}
+			<article class="card dash-tile{{ with $t.Level }} level-{{ . }}{{ end }}" data-testid="tile-{{ $t.ID }}"{{ with $t.Hint }} title="{{ . }}"{{ end }}>
+				<div class="dash-tile-head">
+					<small class="text-light">{{ $t.Label }}</small>
+					{{- with $t.Delta }}<span class="dash-delta trend-{{ $t.Trend }}" data-testid="tile-{{ $t.ID }}-delta">{{ . }}</span>{{ end }}
+				</div>
+				<div class="dash-tile-value" data-testid="tile-{{ $t.ID }}-value">{{ $t.Value }}</div>
+				<div class="dash-tile-sub text-light" data-testid="tile-{{ $t.ID }}-sub">{{ $t.Sub }}</div>
+			</article>
+		{{- end }}
+	</section>
+{{- end }}

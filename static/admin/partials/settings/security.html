@@ -9,6 +9,20 @@
 		</label>
 	</fieldset>
 
+	<fieldset class="card" data-keywords="security signed external subscriber links signature unsubscribe preferences">
+		<legend>{{ .L.T "settings.security.signedLinks" }}</legend>
+		<label data-field>
+			<input type="checkbox" role="switch" x-model="form['security.signed_links'].enabled" />
+			{{ .L.T "globals.buttons.enable" }}
+			<small data-hint>{{ .L.T "settings.security.signedLinksHelp" }}</small>
+		</label>
+		<label data-field>
+			{{ .L.T "settings.security.signedLinksTTL" }}
+			<input required placeholder="120d" x-model="form['security.signed_links'].ttl" />
+			<small data-hint>{{ .L.T "settings.security.signedLinksTTLHelp" }}</small>
+		</label>
+	</fieldset>
+
 	<hr />
 
 	<fieldset class="card" data-keywords="oidc sso single sign-on openid connect authentication login provider identity roles mapping claims groups">
@@ -50,8 +64,8 @@
 				<div data-field>
 					<label>{{ .L.T "settings.security.OIDCRedirectURL" }}</label>
 					<fieldset class="group">
-						<input readonly value="{{ $.ConfigJS.AdminURL }}/auth/oidc" />
-						<button type="button" class="outline" title="{{ .L.T "globals.messages.clickToCopy" }}" @click="copyToClipboard('{{ $.ConfigJS.AdminURL }}/auth/oidc')">{{ Icon "copy" }}</button>
+						<input type="url" pattern="https?://.*" required x-model="form['security.oidc'].redirect_url" />
+						<button type="button" class="outline" title="{{ .L.T "globals.messages.clickToCopy" }}" @click="copyToClipboard(form['security.oidc'].redirect_url)">{{ Icon "copy" }}</button>
 					</fieldset>
 					<template x-if="!isURLOk">
 						<p class="text-danger" data-hint>
@@ -63,9 +77,18 @@
 				<hr />
 
 				<label data-field class="w-100">
+					<input type="checkbox" role="switch" x-model="form['security.oidc'].verify_email" />
+					{{ .L.T "settings.security.OIDCVerifyEmail" }}
+					<small data-hint>{{ .L.T "settings.security.OIDCVerifyEmailHelp" }}</small>
+				</label>
+
+				<label data-field class="w-100">
 					<input type="checkbox" role="switch" x-model="form['security.oidc'].logout" />
 					{{ .L.T "settings.security.OIDCLogout" }}
+					<small data-hint>{{ .L.T "settings.security.OIDCLogoutHelp" }}</small>
 				</label>
+
+				<hr />
 
 				<label data-field class="w-100">
 					<input type="checkbox" role="switch" x-model="form['security.oidc'].auto_create_users" />
@@ -73,8 +96,13 @@
 					<small data-hint>{{ .L.T "settings.security.OIDCAutoCreateUsersHelp" }}</small>
 				</label>
 
+				<label data-field class="w-100">
+					<input type="checkbox" role="switch" x-model="form['security.oidc'].auto_sync_roles" />
+					{{ .L.T "settings.security.OIDCAutoSyncRoles" }}
+				</label>
 
-				<fieldset :disabled="!form['security.oidc'].auto_create_users">
+
+				<fieldset :disabled="!form['security.oidc'].auto_create_users && !form['security.oidc'].auto_sync_roles">
 					<legend>{{ .L.T "globals.terms.roles" }}</legend>
 					<div data-field>
 						<label for="oidc-user-role">{{ .L.T "settings.security.OIDCDefaultUserRole" }}</label>
@@ -97,10 +125,9 @@
 						</select>
 						<small data-hint>{{ .L.T "settings.security.OIDCDefaultRoleHelp" }}</small>
 					</div>
-
 				</fieldset>
 
-				<fieldset class="card" :disabled="!form['security.oidc'].auto_create_users">
+				<fieldset class="card" :disabled="!form['security.oidc'].auto_create_users && !form['security.oidc'].auto_sync_roles">
 					<legend>{{ .L.T "settings.security.OIDCRoleMapping" }}</legend>
 					<p data-hint>{{ .L.T "settings.security.OIDCRoleMappingHelp" }}</p>
 					<template x-for="(mapping, n) in form['security.oidc'].roles" :key="n">

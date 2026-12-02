@@ -7,7 +7,9 @@ package manager
 import (
 	"bytes"
 	"html/template"
+	"net/url"
 
+	"github.com/knadh/listmonk/internal/urlsign"
 	"github.com/knadh/listmonk/models"
 )
 
@@ -16,6 +18,7 @@ import (
 type CampaignURLs struct {
 	RootURL      string
 	UnsubURL     string
+	ManageURL    string
 	OptinURL     string
 	MessageURL   string
 	ViewTrackURL string
@@ -27,6 +30,11 @@ type CampaignURLs struct {
 	// Both empty means no rewrite.
 	MediaFrom string
 	MediaTo   string
+
+	// Signer signs the subscriber links. campaignURLs sets it: the
+	// install's signer, or for a brand one that strips the brand root's
+	// path instead of the install root's.
+	Signer *urlsign.Signer
 }
 
 // Resolver supplies per-campaign URLs and extra template functions.
@@ -55,19 +63,31 @@ func (m *Manager) campaignURLs(c *models.Campaign) (CampaignURLs, error) {
 			return CampaignURLs{}, err
 		}
 		if ok {
+			u.Signer = m.urlSigner.WithBasePath(urlPath(u.RootURL))
 			return u, nil
 		}
 	}
 
 	return CampaignURLs{
+		Signer:       m.urlSigner,
 		RootURL:      m.cfg.RootURL,
 		UnsubURL:     m.cfg.UnsubURL,
+		ManageURL:    m.cfg.ManageURL,
 		OptinURL:     m.cfg.OptinURL,
 		MessageURL:   m.cfg.MessageURL,
 		ViewTrackURL: m.cfg.ViewTrackURL,
 		LinkTrackURL: m.cfg.LinkTrackURL,
 		ArchiveURL:   m.cfg.ArchiveURL,
 	}, nil
+}
+
+// urlPath returns the path of a root URL ("" if it has none).
+func urlPath(root string) string {
+	u, err := url.Parse(root)
+	if err != nil {
+		return ""
+	}
+	return u.Path
 }
 
 // forkTemplateFuncs returns the resolver's extra template functions.

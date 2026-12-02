@@ -78,9 +78,10 @@ func (p *Public) CampaignBrand(uuid, slug string) (brandID int, found bool, err 
 // ArchivedCampaigns returns a page of the brand's public archive, as
 // upstream's GetArchivedCampaigns does for the whole install. tplType is
 // upstream's campaign template type ("archive").
-func (p *Public) ArchivedCampaigns(brandID, offset, limit int, tplType string) (models.Campaigns, int, error) {
+// listUUID limits it to one public list's campaigns ("" for all).
+func (p *Public) ArchivedCampaigns(brandID, offset, limit int, tplType, listUUID string) (models.Campaigns, int, error) {
 	var out models.Campaigns
-	if err := p.q.ArchivedCampaigns.Select(&out, offset, limit, tplType, brandID); err != nil {
+	if err := p.q.ArchivedCampaigns.Select(&out, offset, limit, tplType, brandID, listUUID); err != nil {
 		return nil, 0, err
 	}
 

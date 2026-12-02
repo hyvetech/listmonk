@@ -170,6 +170,7 @@ func (r *Resolver) BrandURLs(b Brand) manager.CampaignURLs {
 	out := manager.CampaignURLs{
 		RootURL:      root,
 		UnsubURL:     rebase(r.def.UnsubURL, r.defRoot, fmtRoot),
+		ManageURL:    rebase(r.def.ManageURL, r.defRoot, fmtRoot),
 		OptinURL:     rebase(r.def.OptinURL, r.defRoot, fmtRoot),
 		MessageURL:   rebase(r.def.MessageURL, r.defRoot, fmtRoot),
 		ViewTrackURL: rebase(r.def.ViewTrackURL, r.defRoot, fmtRoot),

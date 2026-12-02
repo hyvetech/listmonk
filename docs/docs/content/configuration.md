@@ -39,14 +39,63 @@ When configuring auth proxies and web application firewalls, use this table.
 
 #### Public endpoints to expose to the internet.
 
-| Methods     | Route                 | Description                                   |
-| ----------- | --------------------- | --------------------------------------------- |
-| `GET, POST` | `/subscription/*`     | HTML subscription pages                       |
-| `GET, `     | `/link/*`             | Tracked link redirection                      |
-| `GET`       | `/campaign/*`         | Pixel tracking image                          |
-| `GET`       | `/public/*`           | Static files for HTML subscription pages      |
-| `POST`      | `/webhooks/service/*` | Bounce webhook endpoints for SES, Azure ACS, Sendgrid, and other supported providers |
-| `GET`       | `/uploads/*`          | The file upload path configured in media settings |
+| Methods     | Route                        | Description                                   |
+| ----------- | ---------------------------- | --------------------------------------------- |
+| `GET, POST` | `/subscription/*`            | HTML subscription pages                       |
+| `GET`       | `/link/*`                    | Tracked link redirection                      |
+| `GET`       | `/campaign/*`                | Pixel tracking image                          |
+| `GET`       | `/public/*`                  | Static files for HTML subscription pages      |
+| `POST`      | `/webhooks/service/*`        | Bounce webhook endpoints for SES, Azure ACS, Sendgrid, and other supported providers |
+| `GET`       | `/uploads/*`                 | The file upload path configured in media settings |
+| `GET`       | `/api/public/captcha/altcha` | (if using altcha captcha) The api endpoint for altcha |
+
+
+### Signed subscriber links
+
+With `security.signed_links.enabled` enabled, unsubscribe, preference, opt-in,
+privacy export/deletion, and hosted message URLs require a signature. listmonk generates these links automatically. The signature
+covers the URL path and the `exp`, `l` (opt-in list IDs), `manage`, and `auth` query parameters.
+Unrelated query parameters, such as UTM tracking tags, can be added, changed, or removed.
+Public signup forms and
+tracking links/pixels do not require signatures.
+
+**Defaults:** enabled on fresh installs, disabled when upgrading to v7 so existing
+links continue to work. Change this in Settings → Security. With signing disabled,
+links are generated and accepted without signatures. Enabling it rejects unsigned
+links in previously delivered messages; send fresh messages or opt-in confirmations
+to provide signed links. Upgrades preserve an existing choice.
+Custom public templates must preserve signed URLs: use `.Data.ManageURL`,
+`.Data.ExportURL`, and `.Data.WipeURL` in the subscription template, and retain the
+current URL (including its query) when submitting subscription and opt-in forms.
+Custom opt-in notification templates should use `.ManageURL` instead of appending
+`?manage=true` to `.UnsubURL`. Management-link request forms must POST
+`action=request-manage` to `.Data.ManageURL`.
+
+A random secret key is created during installation or upgrade in the database setting
+`internal.secret_key`. Preserve this setting in backups and across instances;
+changing or deleting it invalidates all previously signed links. It is not exposed
+through the settings API. A signed subscription link permits campaign unsubscribe
+and requesting a management link by email. Preference changes, global blocklisting,
+export, and deletion require the separately emailed management link, which expires in an hour.
+
+The `security.signed_links` setting defaults to:
+```json
+{"enabled": true, "ttl": "120d"}
+```
+The TTL supports Go duration units and `d` for 24-hour days: `120d` is 120 days; use `0` for no expiry.
+Positive durations must be at least one second. Expiry applies to unsubscribe
+links too. Each email's links share a signed expiry time, which is preserved when
+opening preference pages or hosted messages. Changing the TTL affects new emails
+only. With signing enabled, links without a signed expiry are rejected.
+
+#### Secret key
+listmonk generates and stores a secret key in the settings table (`internal.secret_key`) when it's first set up. This secret is used to sign links.
+
+To rotate the key, run the following SQL and restart listmonk. This invalidates all previously sent signed links.
+```sql
+UPDATE settings SET value = TO_JSONB(ENCODE(GEN_RANDOM_BYTES(32), 'hex')) WHERE key = 'internal.secret_key';
+```
+
 
 
 ## Media uploads
@@ -77,7 +126,7 @@ volumes:
 
 !!! note
 
-    This volume is managed by `docker` itself, and you can see find the host path with `docker volume inspect listmonk_listmonk-uploads`.
+    This volume is managed by `docker` itself, and you can find the host path with `docker volume inspect listmonk_listmonk-uploads`.
 
 #### Using bind mounts
 
@@ -143,7 +192,7 @@ The `Settings -> SMTP -> Retries` denotes the number of times a message that fai
 Some server hosts block outgoing SMTP ports (25, 465). You may have to contact your host to unblock them before being able to send e-mails. Eg: [Hetzner](https://docs.hetzner.com/cloud/servers/faq/#why-can-i-not-send-any-mails-from-my-server).
 
 ## HELO hostname
-By default, listmonk will auto-generate a hostname and advertise that to the SMTP server. Certain hosts such as Google Workspace SMTP and relay require it to be set to an valid hostname (FQDN).
+By default, listmonk will auto-generate a hostname and advertise that to the SMTP server. Certain hosts such as Google Workspace SMTP and relay require it to be set to a valid hostname (FQDN).
 
 
 ## Performance

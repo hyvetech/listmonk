@@ -82,6 +82,7 @@ type campaignView struct {
 	AllLists        []models.List
 	SelectedListIDs []int
 	ArchiveURL      string
+	Analytics       *analyticsData
 }
 
 // ViewNewCampaign renders the new campaign page (only the "campaign" tab).
@@ -193,6 +194,41 @@ func (a *App) ViewCampaign(c *echo.Context) error {
 		Templates:  tpls,
 		AllLists:   allLists,
 		ArchiveURL: archiveURL,
+	}
+
+	// Show the overview with stats/analytics for the last 90 days.
+	if data.Can(auth.PermCampaignsGetAnalytics) {
+		var (
+			now  = time.Now()
+			from = now.AddDate(0, 0, -90).Format(time.RFC3339)
+			ids  = []int{id}
+		)
+
+		// If the campaign is up to 4 weeks old, show daily interval, otherwise weekly.
+		intVal := models.AnalyticsIntervalDay
+		if camp.UpdatedAt.Valid && camp.UpdatedAt.Time.Before(now.AddDate(0, 0, -28)) {
+			intVal = models.AnalyticsIntervalWeek
+		}
+
+		data.Analytics = &analyticsData{
+			Interval: intVal,
+			Items:    []models.AnalyticsItem{{ID: camp.ID, Name: camp.Name, Sent: camp.Sent}},
+		}
+
+		data.Analytics.Views, err = a.core.GetCampaignAnalyticsCounts(ids, models.AnalyticsTypeTotalViews, from, now.Format(time.RFC3339), intVal)
+		if err != nil {
+			return err
+		}
+
+		data.Analytics.Clicks, err = a.core.GetCampaignAnalyticsCounts(ids, models.AnalyticsTypeTotalClicks, from, now.Format(time.RFC3339), intVal)
+		if err != nil {
+			return err
+		}
+
+		data.Analytics.Links, err = a.core.GetCampaignAnalyticsLinks(ids, from, now.Format(time.RFC3339))
+		if err != nil {
+			return err
+		}
 	}
 
 	return c.Render(http.StatusOK, "admin-campaign", data)
@@ -367,7 +403,7 @@ func (a *App) PreviewCampaign(c *echo.Context) error {
 	// Use a dummy campaign ID to prevent views and clicks from {{ TrackView }}
 	// and {{ TrackLink }} being registered on preview.
 	camp.UUID = dummySubscriber.UUID
-	if err := camp.CompileTemplate(a.manager.TemplateFuncs(&camp)); err != nil {
+	if err := camp.CompileTemplate(a.manager.TemplateFuncs(&camp, models.CampPreview)); err != nil {
 		a.log.Printf("error compiling template: %v", err)
 		return echo.NewHTTPError(http.StatusBadRequest,
 			a.i18n.Ts("templates.errorCompiling", "error", err.Error()))
@@ -383,6 +419,7 @@ func (a *App) PreviewCampaign(c *echo.Context) error {
 
 	// Plaintext headers for plain body.
 	if camp.ContentType == models.CampaignContentTypePlain {
+		c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 		return c.String(http.StatusOK, string(msg.Body()))
 	}
 
@@ -412,7 +449,7 @@ func (a *App) PreviewCampaignArchive(c *echo.Context) error {
 	camp.ArchiveMeta = json.RawMessage([]byte(c.FormValue("archive_meta")))
 
 	// "Compile" the campaign template with appropriate data.
-	res, err := a.compileArchiveCampaigns([]models.Campaign{camp})
+	res, err := a.compileArchiveCampaigns([]models.Campaign{camp}, models.CampPreview)
 	if err != nil {
 		return c.Render(http.StatusInternalServerError, tplMessage,
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorFetchingCampaign")))
@@ -427,7 +464,7 @@ func (a *App) PreviewCampaignArchive(c *echo.Context) error {
 			makeMsgTpl(a.i18n.T("globals.terms.error"), "", a.i18n.Ts("public.errorFetchingCampaign")))
 	}
 
-	return renderSandboxedHTML(c, string(msg.Body()))
+	return renderSandboxedHTML(c, transformArchiveToTxt(msg))
 }
 
 // CampaignContent handles campaign content (body) format conversions.
@@ -693,10 +730,18 @@ func (a *App) DeleteCampaigns(c *echo.Context) error {
 	return c.JSON(http.StatusOK, okResp{true})
 }
 
-// GetRunningCampaignStats returns stats of a given set of campaign IDs.
+// GetRunningCampaignStats returns stats of permitted running campaigns.
 func (a *App) GetRunningCampaignStats(c *echo.Context) error {
+	user := auth.GetUser(c)
+
+	var permittedLists []int
+	hasAllPerm := user.HasPerm(auth.PermCampaignsGetAll)
+	if !hasAllPerm {
+		hasAllPerm, permittedLists = user.GetPermittedLists(auth.PermTypeGet | auth.PermTypeManage)
+	}
+
 	// Get the running campaign stats from the DB.
-	out, err := a.core.GetRunningCampaignStats()
+	out, err := a.core.GetRunningCampaignStats(hasAllPerm, permittedLists)
 	if err != nil {
 		return err
 	}
@@ -774,7 +819,7 @@ func (a *App) TestCampaign(c *echo.Context) error {
 	user := auth.GetUser(c)
 	validSubs := subs[:0]
 	for _, s := range subs {
-		if err := a.hasSubPerm(user, auth.PermTypeGet|auth.PermTypeManage, []int{s.ID}); err == nil {
+		if err := a.hasSubPerm(user, auth.PermTypeGet|auth.PermTypeManage, []int{s.ID}, false); err == nil {
 			validSubs = append(validSubs, s)
 		}
 	}
@@ -942,7 +987,7 @@ func (a *App) makeOptinCampaignMessage(o campReq) (campReq, error) {
 	}
 
 	// Fetch double opt-in lists from the given list IDs from the DB.
-	lists, err := a.core.GetListsByOptin(o.ListIDs, models.ListOptinDouble)
+	lists, err := a.core.GetListsByOptin(o.ListIDs, nil, models.ListOptinDouble)
 	if err != nil {
 		return o, err
 	}
@@ -957,8 +1002,7 @@ func (a *App) makeOptinCampaignMessage(o campReq) (campReq, error) {
 	for _, l := range lists {
 		listIDs.Add("l", l.UUID)
 	}
-	// optinURLFunc := template.URL("{{ OptinURL }}?" + listIDs.Encode())
-	optinURLAttr := template.HTMLAttr(fmt.Sprintf(`href="{{ OptinURL }}%s"`, listIDs.Encode()))
+	optinURLAttr := template.HTMLAttr(fmt.Sprintf(`href="{{ OptinURL . %q }}"`, listIDs.Encode()))
 
 	// Prepare sample opt-in message for the campaign.
 	var b bytes.Buffer
@@ -1007,7 +1051,7 @@ func (a *App) checkCampaignPerm(types auth.PermType, id int, c *echo.Context) er
 	// all campaigns. If there are no *_all permissions, then ensure that the
 	// campaign belongs to the lists that the user has access to.
 	if hasAllPerm, permittedListIDs := user.CampaignLists(permAll, listPerm); !hasAllPerm { // fork: brand scope
-		if ok, err := a.core.CampaignHasLists(id, permittedListIDs); err != nil {
+		if ok, err := a.core.CampaignHasLists(id, permittedListIDs, types&auth.PermTypeGet == 0); err != nil {
 			return err
 		} else if !ok {
 			return echo.NewHTTPError(http.StatusForbidden,

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/mail"
-	"net/url"
 	"regexp"
 	"runtime"
 	"strings"
@@ -80,8 +80,8 @@ func maskSettings(s *models.Settings) {
 		s.Messengers[i].Password = strings.Repeat(pwdMask, utf8.RuneCountInString(s.Messengers[i].Password))
 	}
 
-	s.UploadS3AwsSecretAccessKey = strings.Repeat(pwdMask, utf8.RuneCountInString(s.UploadS3AwsSecretAccessKey))
-	s.SendgridKey = strings.Repeat(pwdMask, utf8.RuneCountInString(s.SendgridKey))
+	s.UploadS3.AwsSecretAccessKey = strings.Repeat(pwdMask, utf8.RuneCountInString(s.UploadS3.AwsSecretAccessKey))
+	s.BounceSendgrid.Key = strings.Repeat(pwdMask, utf8.RuneCountInString(s.BounceSendgrid.Key))
 	s.BounceAzure.SharedSecret = strings.Repeat(pwdMask, utf8.RuneCountInString(s.BounceAzure.SharedSecret))
 	s.BouncePostmark.Password = strings.Repeat(pwdMask, utf8.RuneCountInString(s.BouncePostmark.Password))
 	s.BounceForwardEmail.Key = strings.Repeat(pwdMask, utf8.RuneCountInString(s.BounceForwardEmail.Key))
@@ -153,18 +153,34 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 		return err
 	}
 
-	// Sanitize `from` addresses.
-	addr, err := sanitizeFromAddresses(set.AppFromEmail)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
-	}
-	set.AppFromEmail = addr
-
 	// Get the existing settings.
 	cur, err := a.core.GetSettings()
 	if err != nil {
 		return err
 	}
+
+	if err := a.prepareSettings(&set, cur); err != nil {
+		return err
+	}
+	if err := a.validateSettings(set); err != nil {
+		return err
+	}
+
+	// Update the settings in the DB.
+	if err := a.core.UpdateSettings(set); err != nil {
+		return err
+	}
+
+	return a.handleSettingsRestart(c)
+}
+
+// prepareSettings preserves omitted secrets before validating the effective configuration.
+func (a *App) prepareSettings(set *models.Settings, cur models.Settings) error {
+	addr, err := sanitizeFromAddresses(set.AppFromEmail)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "app.from_email: "+err.Error())
+	}
+	set.AppFromEmail = addr
 
 	// Preserve the OIDC role mapping when older clients do not send the field.
 	// An explicit empty array still clears the mapping.
@@ -248,7 +264,7 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 
 	// Always remove the trailing slash from the app root URL.
 	set.AppRootURL = strings.TrimRight(set.AppRootURL, "/")
-	if err := a.validateAdminURL(&set); err != nil { // fork
+	if err := a.validateAdminURL(set); err != nil { // fork
 		return err
 	}
 
@@ -265,10 +281,6 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 		// Ensure the HOST is trimmed of any whitespace.
 		// This is a common mistake when copy-pasting SMTP settings.
 		set.BounceBoxes[i].Host = strings.TrimSpace(s.Host)
-
-		if d, _ := time.ParseDuration(s.ScanInterval); d.Minutes() < 1 {
-			return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("settings.bounces.invalidScanInterval"))
-		}
 
 		// If there's no password coming in from the frontend, copy the existing
 		// password by matching the UUID.
@@ -309,11 +321,11 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 	}
 
 	// S3 password?
-	if set.UploadS3AwsSecretAccessKey == "" {
-		set.UploadS3AwsSecretAccessKey = cur.UploadS3AwsSecretAccessKey
+	if set.UploadS3.AwsSecretAccessKey == "" {
+		set.UploadS3.AwsSecretAccessKey = cur.UploadS3.AwsSecretAccessKey
 	}
-	if set.SendgridKey == "" {
-		set.SendgridKey = cur.SendgridKey
+	if set.BounceSendgrid.Key == "" {
+		set.BounceSendgrid.Key = cur.BounceSendgrid.Key
 	}
 	if set.BounceAzure.SharedSecret == "" {
 		set.BounceAzure.SharedSecret = cur.BounceAzure.SharedSecret
@@ -332,10 +344,6 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 	}
 	if set.OIDC.ClientSecret == "" {
 		set.OIDC.ClientSecret = cur.OIDC.ClientSecret
-	}
-
-	if err := a.validateOIDCSettings(set); err != nil {
-		return err
 	}
 
 	for n, v := range set.UploadExtensions {
@@ -359,39 +367,15 @@ func (a *App) UpdateSettings(c *echo.Context) error {
 	}
 	set.DomainAllowlist = doms
 
-	// Validate and clean trusted URLs.
 	urls := make([]string, 0, len(set.SecurityTrustedURLs))
-	for _, d := range set.SecurityTrustedURLs {
-		if d = strings.TrimSpace(d); d != "" {
-			if d == "*" {
-				urls = append(urls, d)
-				continue
-			}
-
-			// Parse and validate the URL.
-			u, err := url.Parse(d)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-				return echo.NewHTTPError(http.StatusBadRequest,
-					a.i18n.Ts("globals.messages.invalidData")+": invalid trusted URL: "+d)
-			}
-			urls = append(urls, d)
+	for _, u := range set.SecurityTrustedURLs {
+		if u = strings.TrimSpace(u); u != "" {
+			urls = append(urls, u)
 		}
 	}
 	set.SecurityTrustedURLs = urls
 
-	// Validate slow query caching cron.
-	if set.CacheSlowQueries {
-		if _, err := parseCronString(set.CacheSlowQueriesInterval); err != nil {
-			return echo.NewHTTPError(http.StatusBadRequest, a.i18n.Ts("globals.messages.invalidData")+": slow query cron: "+err.Error())
-		}
-	}
-
-	// Update the settings in the DB.
-	if err := a.core.UpdateSettings(set); err != nil {
-		return err
-	}
-
-	return a.handleSettingsRestart(c)
+	return nil
 }
 
 // UpdateSettingsByKey updates a single setting key-value in the DB.
@@ -401,30 +385,61 @@ func (a *App) UpdateSettingsByKey(c *echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("globals.messages.invalidData"))
 	}
 
+	// internal.secret_key cannot be updated.
+	if key == "internal.secret_key" {
+		return echo.NewHTTPError(http.StatusForbidden, "`internal.secret_key` cannot be updated")
+	}
+
 	// Read the raw JSON body as the value.
 	var b json.RawMessage
 	if err := c.Bind(&b); err != nil {
 		return err
 	}
 
-	// Validate OIDC defaults and mappings on both settings endpoints.
-	if key == "security.oidc" {
-		var set models.Settings
-		if err := json.Unmarshal(b, &set.OIDC); err != nil {
-			return echo.NewHTTPError(http.StatusBadRequest, a.i18n.T("globals.messages.invalidData"))
-		}
-
-		if err := a.validateOIDCSettings(set); err != nil {
+	// fork: automation.* settings aren't in models.Settings.
+	if ok, err := a.updateForkSetting(key, b); ok {
+		if err != nil {
 			return err
 		}
+		return a.handleSettingsRestart(c)
 	}
 
-	// Update the value in the DB.
-	if err := a.core.UpdateSettingsByKey(key, b); err != nil {
+	cur, err := a.core.GetSettings()
+	if err != nil {
+		return err
+	}
+
+	set, err := settingsWithKey(cur, key, b)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
+	}
+
+	// Single-key writes replace the value, including empty secrets. Using the
+	// candidate as the source retains that contract during shared preparation.
+	if err := a.prepareSettings(&set, set); err != nil {
+		return err
+	}
+	if err := a.validateSettings(set); err != nil {
+		return err
+	}
+
+	values, err := settingsVals(set)
+	if err != nil {
+		return err
+	}
+	if err := a.core.UpdateSettingsByKey(key, values[key]); err != nil {
 		return err
 	}
 
 	return a.handleSettingsRestart(c)
+}
+
+// validateUploadMaxFileSize ensures the KB limit can be converted to bytes safely.
+func validateUploadMaxFileSize(size int64) error {
+	if size < 1 || size > math.MaxInt64/1024 {
+		return echo.NewHTTPError(http.StatusBadRequest, "upload.max_file_size must be a positive integer in KB within the supported byte range")
+	}
+	return nil
 }
 
 // validateOIDCSettings validates default roles and claim mapping.
@@ -433,13 +448,16 @@ func (a *App) validateOIDCSettings(set models.Settings) error {
 	if err != nil {
 		return err
 	}
+
 	listRoles, err := a.core.GetListRoles("", "", "")
 	if err != nil {
 		return err
 	}
+
 	if err := validateOIDCSettings(set, userRoles, listRoles); err != nil {
 		return echo.NewHTTPError(http.StatusBadRequest, err.Error())
 	}
+
 	return nil
 }
 
@@ -558,7 +576,7 @@ func (a *App) GetAboutInfo(c *echo.Context) error {
 
 func sanitizeFromAddresses(addresses []string) ([]string, error) {
 	if len(addresses) > 250 {
-		return nil, fmt.Errorf("omax 250 `from` addresses are allowed")
+		return nil, fmt.Errorf("max 250 `from` addresses are allowed")
 	}
 
 	out := make([]string, 0, len(addresses))

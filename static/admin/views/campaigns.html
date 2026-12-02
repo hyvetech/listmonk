@@ -23,8 +23,8 @@
 			<form method="get" action="{{ $base }}" class="search-form">
 				{{- $d.Page.FormFields "query" "page" -}}
 				<fieldset class="group">
-					<input name="query" aria-label="Search" placeholder="{{ .L.T "campaigns.queryPlaceholder" }}" value="{{ $d.Page.Query }}" autofocus />
-					<button type="submit" class="outline external" aria-label="Search">{{ Icon "search" }}</button>
+					<input name="query" aria-label="{{ .L.T "globals.buttons.search" }}" placeholder="{{ .L.T "campaigns.queryPlaceholder" }}" value="{{ $d.Page.Query }}" autofocus />
+					<button type="submit" class="outline external" aria-label="{{ .L.T "globals.buttons.search" }}">{{ Icon "search" }}</button>
 				</fieldset>
 			</form>
 			{{- if ne $type "sequence" }}<a href="{{ $base }}?type=sequence" class="button outline" data-testid="btn-sequence-steps">{{ Icon "activity" }} {{ .L.T "sequences.steps" }}</a>{{ end }}{{/* fork */}}

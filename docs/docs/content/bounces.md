@@ -14,8 +14,12 @@ Configure the bounce mailbox in Settings -> Bounces. Either the "From" e-mail th
 
 Some mail servers may also return the bounce to the `Reply-To` address, which can also be added to the header settings.
 
+!!! Warning
+    Do not use a primary POP3 inbox as the bounce mailbox. Create a dedicated mailbox specifically for bounces. listmonk downloads e-mails in the configured mailbox and deletes them from the mailbox after processing.
+
+
 ### Bounce classification
-listmonk applies a series of heuristics looking for keywords in the bounced mail body to guess if it is a 'soft' bounce or a 'hard' bounce. For instance, 4.x.x and 5.x.x error status codes, common strings such as "mailbox not found" etc. If none of the heuristics match, then the bounce mail is considered to be 'soft' by default.
+listmonk applies a series of heuristics looking for keywords in the bounced mail body to guess if it is a 'soft' bounce or a 'hard' bounce. For instance, 4.x.x and 5.x.x error status codes, common strings such as "mailbox not found" etc. Content/media errors (`5.6.x`, including SMTPUTF8 failures) are treated as 'soft' to avoid blocklisting recipients by default for message compatibility issues. If none of the heuristics match, then the bounce mail is considered to be 'soft' by default.
 
 ## Webhook API
 The bounce webhook API can be used to record bounce events with custom scripting. This could be by reading a mailbox, a database, or mail server logs.
@@ -74,6 +78,9 @@ If using SES as your SMTP provider, automatic bounce processing is the recommend
 2. In the AWS console, go to [Simple Notification Service](https://console.aws.amazon.com/sns/) and create a new topic with the following settings:
     - Type: `Standard`
     - Name: `ses-bounces` (or any other name)
+
+    Copy the topic ARN into "Allowed SNS topic ARNs" in listmonk bounce settings (one ARN per line) and save before creating the subscription.
+
 3. Create a new subscription to that topic with the following settings:
     - Protocol: `HTTPS`
     - Endpoint: `https://listmonk.yoursite.com/webhooks/service/ses`
@@ -100,7 +107,7 @@ If you use Azure Communication Services Email, listmonk can receive delivery rep
     - Enable bounce processing: `Enabled`
     - Enable bounce webhooks: `Enabled`
     - Enable Azure ACS: `Enabled`
-    - Optional: set `Azure Event Grid Shared Secret`.
+    - Set `Azure Event Grid Shared Secret`.
     - Optional: set `Azure Shared Secret Header Name` if you want listmonk to read the secret from a header (defaults to `X-Listmonk-Webhook-Secret`).
 2. In listmonk settings, go to "SMTP" and use the `Azure ACS` quick preset to fill SMTP defaults.
 3. In Azure, create an Event Grid subscription for your ACS Email events with:
@@ -116,7 +123,7 @@ If you use Azure Communication Services Email, listmonk can receive delivery rep
 
 Bounces can be exported via the JSON API:
 ```shell
-curl -u 'username:passsword' 'http://localhost:9000/api/bounces'
+curl -u 'username:password' 'http://localhost:9000/api/bounces'
 ```
 
 Or by querying the database directly:
